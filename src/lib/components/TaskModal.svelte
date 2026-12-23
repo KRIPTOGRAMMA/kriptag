@@ -406,7 +406,7 @@
             ariaLabel={t("Проект")}
             options={[
               { value: "", label: t("Без проекта") },
-              ...projectStore.active.map(p => ({ value: p.id, label: p.name })),
+              ...projectStore.projects.filter(p => !p.archived || p.id === projectId).map(p => ({ value: p.id, label: p.name })),
               // a task may hang on an archived project — we do not lose the link
               ...projectStore.projects
                 .filter(p => p.archived && p.id === projectId)

@@ -96,9 +96,13 @@
   // id = selectedId (the new note) with editContent (the old one) and wrote the
   // old text over the note just opened. A display bug on the surface, data loss
   // underneath.
-  async function openFromTile(note: Note) {
+  //
+  // Every deliberate opening comes through here: from the Trash or the tiles the
+  // editor is not on screen, and selecting alone would look like nothing happened.
+  async function openNote(note: Note) {
+    listSubView = "notes";
     await selectNote(note);
-    tileNoteOpen = true;
+    tileNoteOpen = noteViewMode === "tiles";
   }
 
   function backToTiles() {
@@ -307,12 +311,12 @@
     const today = new Date();
     const title = localDateKey(today);
     const existing = findByTitle(title);
-    if (existing) { selectNote(existing); return; }
+    if (existing) { openNote(existing); return; }
     // Yesterday's date
     const yesterday = new Date(today);
     yesterday.setDate(yesterday.getDate() - 1);
     const created = await noteStore.create({ title, content: `[[${localDateKey(yesterday)}]]\n\n` });
-    if (created) selectNote(created);
+    if (created) openNote(created);
   }
 
   // Opening a note on a signal from global search (Ctrl+K) or from the answer's
@@ -329,7 +333,7 @@
     if (!id) return;
     const note = noteStore.notes.find(n => n.id === id);
     if (!note) return;
-    selectNote(note);
+    untrack(() => void openNote(note));
     noteStore.clearFocus();
   });
 
@@ -349,7 +353,7 @@
 
   async function newNote() {
     const note = await noteStore.create({ title: t("Без названия"), content: "" });
-    if (note) selectNote(note);
+    if (note) openNote(note);
   }
 
   function scheduleSave() {
@@ -504,7 +508,7 @@
     // would scroll the page instead.
     if (action === "open" || action === "complete") {
       e.preventDefault();
-      selectNote(note);
+      openNote(note);
     } else if (action === "delete") {
       e.preventDefault();
       deleteFocused(note);
@@ -1107,7 +1111,7 @@ ${bodyHtml}
       {:else}
         <div class="note-tiles">
           {#each filteredNotes as note (note.id)}
-            <button class="note-tile" class:pinned={note.pinned} onclick={() => openFromTile(note)}>
+            <button class="note-tile" class:pinned={note.pinned} onclick={() => openNote(note)}>
               <span class="tile-head">
                 <span class="tile-title">{note.title}</span>
                 {#if note.pinned}<Icon name="pin" size={13} />{/if}
@@ -1185,7 +1189,8 @@ ${bodyHtml}
               onChange={(v) => { editLinkedTaskId = v || null; saveMeta(); }}
               options={[
                 { value: "", label: t("— не привязана —") },
-                ...taskStore.activeTasks.map(x => ({ value: x.id, label: x.title })),
+                // A finished task is no longer offered, but the one linked here has to keep its name.
+                ...taskStore.tasks.filter(x => !x.hidden || x.id === editLinkedTaskId).map(x => ({ value: x.id, label: x.title })),
               ]}
             />
           </div>
@@ -1198,7 +1203,7 @@ ${bodyHtml}
                 onChange={(v) => { editProjectId = v || null; saveMeta(); }}
                 options={[
                   { value: "", label: t("— без проекта —") },
-                  ...projectStore.active.map(p => ({ value: p.id, label: p.name })),
+                  ...projectStore.projects.filter(p => !p.archived || p.id === editProjectId).map(p => ({ value: p.id, label: p.name })),
                 ]}
               />
             </div>

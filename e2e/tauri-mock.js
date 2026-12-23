@@ -1092,6 +1092,7 @@
     },
     "plugin:window|minimize": () => {},
     "plugin:window|hide": () => {},
+    "plugin:window|start_dragging": () => { window.__dragCalls = (window.__dragCalls ?? 0) + 1; },
   };
 
   window.__TAURI_INTERNALS__ = {
@@ -1110,6 +1111,10 @@
         window.__mockFailNext = null;
         throw fail.msg;
       }
+      // Задержка ответа: window.__mockDelay = {cmd, ms} — чтобы проверить, что
+      // происходит, пока запрос ещё в пути.
+      const delay = window.__mockDelay;
+      if (delay && delay.cmd === cmd) await new Promise((r) => setTimeout(r, delay.ms));
       const handler = commands[cmd];
       if (!handler) {
         window.__unknownInvokes.push(cmd);

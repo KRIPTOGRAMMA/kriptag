@@ -46,7 +46,6 @@
   // guards against losing a tick on Escape, not literally against every keypress.
   let subs = $state<Subtask[]>([]);
   let subsText = $state("");
-  let subsBusy = $state(false);
   let subsTimer: ReturnType<typeof setTimeout> | null = null;
   const SUBS_DEBOUNCE_MS = 600;
   // The "text taken from the clipboard" hint, for clipboard mode only. It is removed
@@ -128,7 +127,7 @@
   }
 
   const slotDirty = $derived(
-    !!pinned && (pinnedTitle.trim() !== pinned.title || pinnedText !== pinned.text));
+    !!pinned && (pinnedTitle.trim() !== pinned.title.trim() || pinnedText !== pinned.text));
 
   // Called before the slot gives way to anything else. The edit is saved rather
   // than kept as a draft: creating a task from the next tab closes the window, and a
@@ -136,7 +135,8 @@
   // to stay on screen, with the error in it.
   async function settleSlot(): Promise<boolean> {
     if (mode !== "pinned" || !pinned) return true;
-    await flushSubs();
+    if (saveRun) await saveRun;
+    if (!(await flushSubs())) return false;
     if (slotDirty) await savePinned();
     return !slotDirty;
   }
@@ -255,9 +255,20 @@
   // Editing the pinned item. Unlike createTask/createNote the window is NOT hidden
   // after saving: the slot is something one returns to, and adding to it usually
   // takes several passes. Instead of closing, a "Saved" marker appears.
-  async function savePinned() {
+  //
+  // One write at a time, and whoever needs the slot settled can wait for it.
+  let saveRun: Promise<void> | null = null;
+  function savePinned(): Promise<void> {
+    saveRun ??= writePinned().finally(() => { saveRun = null; });
+    return saveRun;
+  }
+
+  async function writePinned() {
     if (!pinned || busy) return;
     const title = pinnedTitle.trim();
+    // Typing goes on while the request is in flight. What was sent is what counts as
+    // saved, not what the field holds by the time the answer comes.
+    const text = pinnedText;
     // An empty title is rejected: for a task the backend requires one, and for a note
     // it would become an unnamed row in the list.
     if (!title) {
@@ -268,15 +279,15 @@
     errorMsg = null;
     try {
       if (pinned.kind === "task") {
-        await flushSubs();
-        await api.updateTask(pinned.id, { title, description: pinnedText });
+        if (!(await flushSubs())) return;
+        await api.updateTask(pinned.id, { title, description: text });
         await emit("task-updated");
       } else {
-        await api.updateNote(pinned.id, { title, content: pinnedText });
+        await api.updateNote(pinned.id, { title, content: text });
         await emit("note-updated");
       }
-      pinned = { ...pinned, title, text: pinnedText };
-      saved = true;
+      pinned = { ...pinned, title, text };
+      saved = !slotDirty;
     } catch (e) {
       errorMsg = typeof e === "string" ? e : (e as Error)?.message ?? t("Не удалось сохранить");
     } finally {
@@ -298,44 +309,51 @@
     subsTimer = setTimeout(() => { subsTimer = null; flushSubs(); }, SUBS_DEBOUNCE_MS);
   }
 
-  // The same positional diff as in TaskModal: line i edits subtask i. The local subs
-  // is what really sits in the DB; on an error it is left alone and the next flush
-  // retries the same edit.
-  async function flushSubs() {
+  // The same positional diff as in TaskModal: line i edits subtask i. False means the
+  // checklist did not reach the DB; the error is on screen and the next flush retries.
+  let subsRun: Promise<boolean> | null = null;
+  async function flushSubs(): Promise<boolean> {
     if (subsTimer) { clearTimeout(subsTimer); subsTimer = null; }
-    if (!pinned || pinned.kind !== "task" || subsBusy) return;
+    while (subsRun) await subsRun;
+    subsRun = writeSubs().finally(() => { subsRun = null; });
+    return subsRun;
+  }
+
+  async function writeSubs(): Promise<boolean> {
+    if (!pinned || pinned.kind !== "task") return true;
     const current = parseChecklist(subsText);
-    const orig = subs;
     const same =
-      current.length === orig.length &&
-      current.every((c, i) => c.title === orig[i].title && c.done === orig[i].done);
-    if (same) return;
-    subsBusy = true;
+      current.length === subs.length &&
+      current.every((c, i) => c.title === subs[i].title && c.done === subs[i].done);
+    if (same) return true;
     errorMsg = null;
+    // Follows the DB call by call, so after a failure halfway the retry sends only
+    // what is left instead of deleting or adding the same line twice.
+    const work = subs.map((s) => ({ ...s }));
     try {
-      const next: Subtask[] = [];
-      for (let i = current.length; i < orig.length; i++) {
-        await api.deleteSubtask(orig[i].id);
+      while (work.length > current.length) {
+        await api.deleteSubtask(work[work.length - 1].id);
+        work.pop();
       }
       for (let i = 0; i < current.length; i++) {
         const c = current[i];
-        const o = orig[i];
-        if (!o) {
-          const added = await api.addSubtask(pinned.id, c.title);
-          if (c.done) await api.toggleSubtask(added.id);
-          next.push({ ...added, done: c.done });
-        } else {
-          if (o.title !== c.title) await api.renameSubtask(o.id, c.title);
-          if (o.done !== c.done) await api.toggleSubtask(o.id);
-          next.push({ ...o, title: c.title, done: c.done });
+        if (!work[i]) work.push({ ...(await api.addSubtask(pinned.id, c.title)) });
+        if (work[i].title !== c.title) {
+          await api.renameSubtask(work[i].id, c.title);
+          work[i].title = c.title;
+        }
+        if (work[i].done !== c.done) {
+          await api.toggleSubtask(work[i].id);
+          work[i].done = c.done;
         }
       }
-      subs = next;
       await emit("task-updated");
+      return true;
     } catch (e) {
       errorMsg = typeof e === "string" ? e : (e as Error)?.message ?? t("Не удалось сохранить подзадачи");
+      return false;
     } finally {
-      subsBusy = false;
+      subs = work;
     }
   }
 
@@ -348,12 +366,14 @@
   async function cancel() {
     // A deferred checklist edit is flushed BEFORE hiding the window: Escape is the
     // normal way to close the slot here, and what was typed must not be lost to it.
+    if (saveRun) await saveRun;
     await flushSubs();
     await getCurrentWindow().hide();
     // Escape discards an unsaved title or text. Put back here, or the next hotkey
     // would take the leftover for an edit to save.
     pinnedTitle = pinned?.title ?? "";
     pinnedText = pinned?.text ?? "";
+    subsText = formatChecklist(subs.map((s) => ({ title: s.title, done: s.done })));
     reset();
   }
 
@@ -501,6 +521,8 @@
     // text impossible.
     const el = e.target as HTMLElement | null;
     if (el?.closest("input, textarea, button, select, a, [role=button], .subs")) return;
+    // A press on a scrollbar arrives as a press on the element that scrolls.
+    if (el && el === slotBodyEl && el.scrollHeight > el.clientHeight) return;
     try {
       await getCurrentWindow().startDragging();
     } catch {

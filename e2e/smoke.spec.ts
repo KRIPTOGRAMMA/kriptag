@@ -8122,3 +8122,124 @@ test("список задач: у пустого чеклиста видна р�
   await page.mouse.move(0, 0);
   await expect.poll(border).toBe("rgba(0, 0, 0, 0)");
 });
+
+// Быстрый слот: четыре способа потерять текст, найденные ревью.
+const slotNote = (title: string) => ({
+  id: "n1", title, content: "старый текст", tags: [], pinned: false,
+  created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+});
+const dbNote = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("__mock_db")!).notes[0].content);
+
+test("слот: пробел в конце названия не считается правкой и не затирает новый текст", async ({ page }) => {
+  await seedDb(page, { tasks: [], projects: [], notes: [slotNote("Встреча ")],
+    quickMode: "pinned", pinnedKind: "note", pinnedId: "n1" });
+  await withMock(page);
+  await page.goto("/quick-window.html");
+  const text = page.locator(".slot-body textarea").first();
+  await expect(text).toHaveValue("старый текст");
+  await page.keyboard.press("Escape");
+  await page.evaluate(async () => {
+    const w = window as any;
+    await w.__TAURI_INTERNALS__.invoke("update_note", { id: "n1", patch: { content: "новый текст" } });
+    w.__mockEmit("quick-mode", "pinned");
+  });
+  await expect(text).toHaveValue("новый текст");
+  expect(await dbNote(page)).toBe("новый текст");
+});
+
+test("слот: набранное во время сохранения не теряется при уходе на вкладку", async ({ page }) => {
+  await seedDb(page, { tasks: [], projects: [], notes: [slotNote("Встреча")],
+    quickMode: "pinned", pinnedKind: "note", pinnedId: "n1" });
+  await withMock(page);
+  await page.goto("/quick-window.html");
+  const text = page.locator(".slot-body textarea").first();
+  await text.fill("раз");
+  await page.evaluate(() => { (window as any).__mockDelay = { cmd: "update_note", ms: 400 }; });
+  await page.keyboard.press("Control+Enter");
+  await text.fill("раз два");
+  await expect.poll(() => dbNote(page)).toBe("раз");
+  await page.getByRole("tab", { name: "Задача" }).click();
+  await expect.poll(() => dbNote(page)).toBe("раз два");
+});
+
+test("слот: несохранённый чеклист не даёт уйти и показывает ошибку", async ({ page }) => {
+  const now = new Date().toISOString();
+  await seedDb(page, { notes: [], projects: [], quickMode: "pinned", pinnedKind: "task", pinnedId: "t1",
+    tasks: [{ id: "t1", title: "задача", description: "", status: "Todo", priority: "Medium", category: "Work",
+      tags: [], hidden: false, created_at: now, updated_at: now,
+      subtasks: [{ id: "s1", task_id: "t1", title: "пункт", done: false, position: 0 }] }] });
+  await withMock(page);
+  await page.goto("/quick-window.html");
+  await page.locator(".checklist-editor .cm-line").first().click();
+  await page.evaluate(() => { (window as any).__mockFailNext = { cmd: "rename_subtask", msg: "database is locked" }; });
+  await page.keyboard.press("End");
+  await page.keyboard.type("!");
+  await page.getByRole("tab", { name: "Заметка" }).click();
+  await expect(page.getByText("database is locked")).toBeVisible();
+  await expect(page.locator(".checklist-editor")).toHaveText("пункт!");
+  // Вторая попытка проходит, и правка доезжает.
+  await page.getByRole("tab", { name: "Заметка" }).click();
+  await expect(page.locator(".checklist-editor")).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("__mock_db")!).tasks[0].subtasks[0].title)).toBe("пункт!");
+});
+
+test("слот: нажатие на полосу прокрутки не тащит окно", async ({ page }) => {
+  await page.setViewportSize({ width: 480, height: 340 });
+  await seedDb(page, { tasks: [], projects: [], notes: [{ ...slotNote("Длинная"), content: "строка\n".repeat(80) }],
+    quickMode: "pinned", pinnedKind: "note", pinnedId: "n1" });
+  await withMock(page);
+  await page.goto("/quick-window.html");
+  const body = page.locator(".slot-body");
+  await expect.poll(() => body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  const drags = () => page.evaluate(() => (window as any).__dragCalls ?? 0);
+  // Контроль: за шапку окно тащится, иначе ноль ниже ничего не доказывает.
+  await page.locator(".container").dispatchEvent("mousedown", { button: 0 });
+  await expect.poll(drags).toBe(1);
+  await body.dispatchEvent("mousedown", { button: 0 });
+  await page.waitForTimeout(100);
+  expect(await drags()).toBe(1);
+});
+
+test("заметки: из Корзины и из плиток новая заметка открывается в редакторе", async ({ page }) => {
+  await withMock(page);
+  await page.goto("/");
+  await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
+  const create = async () => {
+    await page.keyboard.press("Control+k");
+    await page.locator(".result", { hasText: "Новая заметка" }).click();
+  };
+  const tab = (name: string) => page.locator(".seg").getByRole("button", { name, exact: true }).click();
+  const title = page.locator(".title-input");
+
+  await tab("Корзина");
+  await create();
+  await expect(title).toBeVisible();
+
+  await tab("Корзина");
+  await page.keyboard.press("Control+d");
+  await expect(title).toBeVisible();
+  await expect(title).toHaveValue(/^\d{4}-\d\d-\d\d$/);
+
+  // Последними: заметка из плиток занимает весь экран, переключателя рядом нет.
+  await tab("Плитки");
+  await create();
+  await expect(title).toHaveValue("Без названия");
+  await expect(title).toBeVisible();
+});
+
+test("заметка: выполненная задача и архивный проект остаются подписаны", async ({ page }) => {
+  const now = new Date().toISOString();
+  await seedDb(page, {
+    tasks: [{ id: "t1", title: "сданный отчёт", status: "Done", priority: "Medium", category: "Work", tags: [],
+      hidden: true, subtasks: [], created_at: now, updated_at: now, completed_at: now }],
+    projects: [{ id: "p1", name: "Ремонт", color: "#888", target_date: null, archived: true, created_at: now,
+      task_total: 0, task_done: 0, goal_tasks: null, goal_mins: null, goal_period: "week", goal_done_tasks: 0, goal_done_mins: 0 }],
+    notes: [{ ...slotNote("Встреча"), linked_task_id: "t1", project_id: "p1" }],
+  });
+  await withMock(page);
+  await page.goto("/");
+  await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
+  await page.locator(".note-item").first().click();
+  await expect(page.locator(".editor-meta")).toContainText("сданный отчёт");
+  await expect(page.locator(".editor-meta")).toContainText("Ремонт");
+});
