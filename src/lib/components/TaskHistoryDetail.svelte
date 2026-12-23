@@ -3,7 +3,8 @@
   import { categoryStore } from "../stores/categories.svelte";
   import { projectStore } from "../stores/projects.svelte";
 
-  import { t } from "../i18n.svelte";
+  import { t, i18n } from "../i18n.svelte";
+  import { localeTag } from "../datetime";
   type Props = {
     task: Task;
     onClose: () => void;
@@ -17,7 +18,7 @@
 
   function formatDate(iso: string | null): string {
     if (!iso) return "—";
-    return new Date(iso).toLocaleString([], { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+    return new Date(iso).toLocaleString(localeTag(i18n.lang), { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
   }
 
   function handleBackdropClick(e: MouseEvent) {
@@ -36,60 +37,36 @@
     <h2 class="dialog-title">{task.title}</h2>
 
     {#if task.description}
-      <div class="field">
-        <span class="label">{t("Описание")}</span>
-        <div class="desc-text">{task.description}</div>
-      </div>
+      <div class="desc-text">{task.description}</div>
     {/if}
 
     {#if task.subtasks.length > 0}
-      <div class="field">
-        <span class="label">{t("Подзадачи")}</span>
-        <div class="checklist">
-          {#each task.subtasks as sub (sub.id)}
-            <div class="check-row">
-              <input type="checkbox" checked={sub.done} disabled />
-              <span class:sub-done={sub.done}>{sub.title}</span>
-            </div>
-          {/each}
-        </div>
+      <div class="checklist">
+        {#each task.subtasks as sub (sub.id)}
+          <div class="check-row">
+            <input type="checkbox" checked={sub.done} disabled />
+            <span class:sub-done={sub.done}>{sub.title}</span>
+          </div>
+        {/each}
       </div>
     {/if}
 
-    <div class="pair">
-      <div class="field">
-        <span class="label">{t("Категория")}</span>
-        <span class="chip chip-cat" style="--cat: {categoryStore.color(task.category)}">{categoryStore.name(task.category)}</span>
-      </div>
+    <dl class="facts">
+      <dt>{t("Категория")}</dt>
+      <dd><span class="cat-label" style="--cat: {categoryStore.color(task.category)}">{categoryStore.name(task.category)}</span></dd>
       {#if projectName}
-        <div class="field">
-          <span class="label">{t("Проект")}</span>
-          <span class="muted">{projectName}</span>
-        </div>
+        <dt>{t("Проект")}</dt>
+        <dd>{projectName}</dd>
       {/if}
-    </div>
-
-    {#if task.tags.length > 0}
-      <div class="field">
-        <span class="label">{t("Теги")}</span>
-        <div class="tag-row">
-          {#each task.tags as tag}
-            <span class="chip chip-tag">#{tag}</span>
-          {/each}
-        </div>
-      </div>
-    {/if}
-
-    <div class="pair">
-      <div class="field">
-        <span class="label">{t("Создана")}</span>
-        <span class="muted" style="font-size:13px;">{formatDate(task.created_at)}</span>
-      </div>
-      <div class="field">
-        <span class="label">{t("Завершена")}</span>
-        <span class="muted" style="font-size:13px;">{formatDate(task.completed_at)}</span>
-      </div>
-    </div>
+      {#if task.tags.length > 0}
+        <dt>{t("Теги")}</dt>
+        <dd>{task.tags.map(tag => `#${tag}`).join(" ")}</dd>
+      {/if}
+      <dt>{t("Создана")}</dt>
+      <dd class="mono">{formatDate(task.created_at)}</dd>
+      <dt>{t("Завершена")}</dt>
+      <dd class="mono">{formatDate(task.completed_at)}</dd>
+    </dl>
 
     <div class="actions">
       <button class="btn-primary" onclick={onClose}>{t("Закрыть")}</button>
@@ -105,54 +82,38 @@
 
   .dialog {
     width: 100%;
-    max-width: 500px;
+    max-width: 520px;
     max-height: 90vh;
     overflow-y: auto;
-    padding: 18px 20px;
+    padding: 24px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 16px;
   }
 
   .dialog-title {
     margin: 0;
-    font-size: 15px;
-    font-weight: 700;
-  }
-
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .label {
-    font-size: 12px;
-    color: var(--text-secondary);
+    font-size: 18px;
+    font-weight: 500;
+    overflow-wrap: anywhere;
   }
 
   .desc-text {
-    font-size: 13px;
+    color: var(--text-secondary);
     white-space: pre-wrap;
-  }
-
-  .pair {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
+    overflow-wrap: anywhere;
   }
 
   .checklist {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 8px;
   }
 
   .check-row {
     display: flex;
     align-items: center;
     gap: 8px;
-    font-size: 13px;
   }
 
   .sub-done {
@@ -160,15 +121,21 @@
     color: var(--text-secondary);
   }
 
-  .tag-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
+  .facts {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 8px 32px;
   }
+
+  .facts dt { color: var(--text-secondary); }
+  .facts dd { overflow-wrap: anywhere; }
+  .facts .cat-label { font-size: 13px; color: var(--text-primary); }
+  .mono { font-family: var(--font-mono); font-size: 12px; }
 
   .actions {
     display: flex;
     justify-content: flex-end;
-    margin-top: 4px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
   }
 </style>

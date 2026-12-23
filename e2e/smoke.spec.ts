@@ -70,7 +70,7 @@ async function seedDb(page: Page, db: object) {
 async function createTask(page: Page, title: string) {
   await page.getByRole("button", { name: "+ Новая", exact: true }).click();
   await page.getByPlaceholder("Название задачи").fill(title);
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
 }
 
 // Списки в модалке задачи и в мете заметки — свой компонент Select, а не родной
@@ -980,7 +980,7 @@ test("заметка из буфера: окно открывается пред
   await page.locator("input").fill("Идея для доклада (правка)");
   await expect(page.locator(".clip-hint")).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
   const notes = await page.evaluate(() =>
     JSON.parse(localStorage.getItem("__mock_db")!).notes.map((n: any) => n.title));
   expect(notes).toContain("Идея для доклада (правка)");
@@ -1052,7 +1052,7 @@ test("заметка из буфера: скопированная ссылка 
   await expect(page.locator("input")).toBeFocused();
 
   // сохранение без заголовка не блокируется, название падает в фолбэк
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
   const notes = await page.evaluate(() =>
     JSON.parse(localStorage.getItem("__mock_db")!).notes);
   expect(notes[0].title).toBe("Без названия");
@@ -1098,7 +1098,7 @@ test("быстрый ввод: задача создаётся с приорит
   // перекрывает видимый текст кнопки в доступном имени — так же, как в модалке.
   await pickOption(page, page, "Приоритет", "Высокий");
 
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
 
   const tasks = await page.evaluate(() =>
     JSON.parse(localStorage.getItem("__mock_db")!).tasks);
@@ -1125,7 +1125,7 @@ test("быстрый ввод: Shift+Enter из заголовка уводит 
   await page.keyboard.press("Shift+Enter");
   await page.keyboard.type("найти отвёртку");
 
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
 
   const db = await page.evaluate(() => JSON.parse(localStorage.getItem("__mock_db")!));
   expect(db.tasks).toHaveLength(1);
@@ -1149,7 +1149,7 @@ test("быстрый ввод: обычные строки остаются оп
   await page.keyboard.press("Shift+Enter");
   await page.keyboard.type("забрать билеты");
 
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
 
   const db = await page.evaluate(() => JSON.parse(localStorage.getItem("__mock_db")!));
   expect(db.tasks[0].description).toBe("выехать пораньше");
@@ -1330,12 +1330,12 @@ test("ошибка проектов снимается после успешно
     (window as any).__mockFailNext = { cmd: "create_project", msg: "Проект уже существует" };
   });
   await page.locator("input[placeholder='Название нового проекта']").fill("Первый");
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
   await expect(page.locator(".alert", { hasText: "Проект уже существует" })).toBeVisible();
 
   // тот же путь, но без сбоя — баннер обязан исчезнуть
   await page.locator("input[placeholder='Название нового проекта']").fill("Второй");
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
   await expect(page.locator(".alert", { hasText: "Проект уже существует" })).toHaveCount(0);
 });
 
@@ -1393,7 +1393,7 @@ test("повтор по дням недели: выбор в модалке со
   await dayPicker.locator(".day-chip", { hasText: "Ср" }).locator("input").check();
   await dayPicker.locator(".day-chip", { hasText: "Пт" }).locator("input").check();
 
-  await modal.getByRole("button", { name: "Создать" }).click();
+  await modal.getByRole("button", { name: "Создать", exact: true }).click();
 
   const row = page.locator(".task-row", { hasText: "зарядка" });
   await expect(row.locator(".muted[title*='Пн']")).toHaveCount(1);
@@ -1421,7 +1421,7 @@ test("модалка задач: повтор без выбранных дней
   const modal = page.locator(".modal");
   await modal.getByPlaceholder("Название задачи").fill("без дней");
   await pickOption(page, modal, "Повтор", "По дням недели");
-  await modal.getByRole("button", { name: "Создать" }).click();
+  await modal.getByRole("button", { name: "Создать", exact: true }).click();
   await expect(modal.locator(".alert")).toHaveText("Выберите хотя бы один день недели");
   await modal.getByRole("button", { name: "Отмена" }).click();
 
@@ -1432,8 +1432,8 @@ test("модалка задач: повтор без выбранных дней
   await modal2.getByPlaceholder("Название задачи").fill("полив цветов");
   await modal2.locator('input[type="datetime-local"]').fill("2030-01-15T09:00");
   await pickOption(page, modal2, "Повтор", "Каждый день");
-  await expect(modal2.locator(".hint")).toContainText("не закрывается");
-  await modal2.getByRole("button", { name: "Создать" }).click();
+  await expect(modal2.locator(".hint")).toContainText("не закроется");
+  await modal2.getByRole("button", { name: "Создать", exact: true }).click();
 
   const row = page.locator(".task-row", { hasText: "полив цветов" });
   await row.locator(".task-main").dblclick();
@@ -1491,7 +1491,7 @@ test("список/история/корзина: один взаимоискл�
   await page.locator(".task-row").filter({ hasText: "выполненная" }).locator(".task-check").click();
   await rowMenu(page, "удалённая", "Удалить");
 
-  const seg = page.locator(".page-head .seg").nth(1);
+  const seg = page.locator(".sub-seg");
 
   // История и Корзина взаимоисключающи (v0.9.22) — раньше оба можно было
   // открыть одновременно, теперь клик по одному переключает вид целиком.
@@ -1506,10 +1506,10 @@ test("список/история/корзина: один взаимоискл�
   await expect(page.locator(".task-list.history")).toHaveCount(0);
   await expect(page.getByText("удалённая")).toBeVisible();
 
-  // Иконки визуально различимы: История — зелёная (успех), Корзина — красная
-  // (опасность); раньше обе красились в один и тот же зелёный .task-check.done.
-  const trashIcon = page.locator(".trash-icon");
-  await expect(trashIcon).toHaveCSS("border-color", "rgb(239, 68, 68)");
+  // Выполненное и удалённое различимы без цвета: в Истории стоит галочка,
+  // в Корзине её нет, зато есть восстановление.
+  await expect(page.locator(".task-list.trash .task-check")).toHaveCount(0);
+  await expect(page.locator(".task-list.trash").getByRole("button", { name: "Восстановить" })).toBeVisible();
 });
 
 test("история: клик по строке открывает read-only детали с подзадачами и датой завершения", async ({ page }) => {
@@ -1783,7 +1783,7 @@ test("модалка: чек-лист подзадач — разметка ск
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.insertText("[ ] паспорт\n[ ] билеты");
 
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
   await expect(page.locator(".chip-sub")).toHaveText(/0\/2/);
 
   // id первой подзадачи до правки — сравниваем с ним же после
@@ -1891,7 +1891,7 @@ test("календарь: клик по дню создаёт задачу с д
   expect(deadline).toMatch(/^\d{4}-\d{2}-\d{2}T09:00$/);
 
   await page.getByPlaceholder("Название задачи").fill("задача из календаря");
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
 
   await expect(page.locator(".day.today .task-chip", { hasText: "задача из календаря" })).toBeVisible();
 });
@@ -2475,7 +2475,7 @@ test("проекты: создание, назначение задаче, гр�
   // создать проект
   await page.getByRole("button", { name: "Проекты" }).click();
   await page.getByPlaceholder("Название нового проекта").fill("Ремонт");
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
   // Именно кнопка модалки: с v0.9.40 «Закрыть» есть ещё и у кнопок окна.
   await page.locator(".modal").getByRole("button", { name: "Закрыть" }).click();
 
@@ -2483,7 +2483,7 @@ test("проекты: создание, назначение задаче, гр�
   await page.getByRole("button", { name: "+ Новая", exact: true }).click();
   await page.getByPlaceholder("Название задачи").fill("покрасить стены");
   await pickOption(page, page, "Проект", "Ремонт");
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
   await createTask(page, "задача вне проекта");
 
   // группировка: заголовки секций видны
@@ -2503,7 +2503,7 @@ test("цель проекта: прогресс в заголовке групп
   // проект с целью «1 задача в неделю»
   await page.getByRole("button", { name: "Проекты" }).click();
   await page.getByPlaceholder("Название нового проекта").fill("Спорт");
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
   await page.locator(".proj-goal .goal-num").first().fill("1");
   await page.locator(".proj-goal .goal-num").first().blur();
   // чип прогресса появился в модале
@@ -2515,7 +2515,7 @@ test("цель проекта: прогресс в заголовке групп
   await page.getByRole("button", { name: "+ Новая", exact: true }).click();
   await page.getByPlaceholder("Название задачи").fill("пробежка");
   await pickOption(page, page, "Проект", "Спорт");
-  await page.getByRole("button", { name: "Создать" }).click();
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
   const headChip = page.locator(".project-head .goal-chip");
   await expect(headChip).toHaveText("0/1 задач");
   await expect(headChip).not.toHaveClass(/met/);
@@ -3050,10 +3050,10 @@ test("категории: создание в настройках, назнач
   await page.getByRole("button", { name: "+ Новая", exact: true }).click();
   await page.getByPlaceholder("Название задачи").fill("пробежка");
   await pickOption(page, page, "Категория", "Спорт");
-  await page.getByRole("button", { name: "Создать" }).click();
-  // .task-meta, а не просто .chip-cat: с v0.9.99 такой же чип есть в ряду
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
+  // .task-meta, а не просто .cat-label: такая же подпись есть в ряду
   // фильтра по категориям, и без привязки к строке локатор находит оба.
-  await expect(page.locator(".task-meta .chip-cat", { hasText: "Спорт" })).toBeVisible();
+  await expect(page.locator(".task-meta .cat-label", { hasText: "Спорт" })).toBeVisible();
 
   // удалить категорию — задача переезжает в «Другое»
   await page.getByRole("button", { name: "Настройки" }).click();
@@ -3064,7 +3064,7 @@ test("категории: создание в настройках, назнач
   await expect(catSection.locator(".rule-row")).toHaveCount(6);
 
   await page.getByRole("button", { name: "Задачи" }).click();
-  await expect(page.locator(".task-meta .chip-cat", { hasText: "Другое" })).toBeVisible();
+  await expect(page.locator(".task-meta .cat-label", { hasText: "Другое" })).toBeVisible();
 });
 
 test("лимиты категорий приложений: поле сохраняется и переживает перезагрузку", async ({ page }) => {
@@ -4076,7 +4076,7 @@ test("шаблоны чеклистов: сохранить подзадачи �
   await modal.getByPlaceholder("Название шаблона").fill("Поездка");
   await modal.getByRole("button", { name: "Сохранить", exact: true }).click();
 
-  await modal.getByRole("button", { name: "Создать" }).click();
+  await modal.getByRole("button", { name: "Создать", exact: true }).click();
   await createTask(page, "другая задача");
 
   // Применяем шаблон к «другой задаче»
@@ -4092,7 +4092,7 @@ test("шаблоны чеклистов: сохранить подзадачи �
   await otherModal.getByRole("button", { name: "Сохранить", exact: true }).click();
 
   // Чип N/M совпадает: 2 подзадачи, 0 выполнено
-  await expect(otherRow.locator(".chip-sub")).toHaveText("▾ 0/2");
+  await expect(otherRow.locator(".chip-sub")).toHaveText("0/2");
 });
 
 test("тёмная тема применяется и переживает перезагрузку", async ({ page }) => {
@@ -5384,15 +5384,16 @@ test("естественный язык в композере: !приорите
   // Живой предпросмотр показывает разобранные метаданные
   const preview = page.locator(".composer-preview");
   await expect(preview.getByText("Высокий")).toBeVisible();
-  await expect(preview.locator(".chip-cat", { hasText: "Работа" })).toBeVisible();
+  await expect(preview.locator(".cat-label", { hasText: "Работа" })).toBeVisible();
   await expect(preview.locator(".chip-tag", { hasText: "#важное" })).toBeVisible();
   // Месяц считаем от «завтра», а не пишем строкой: зашитый "Jul" ломался
   // в первый же день следующего месяца — тест падал 31.07 → 01.08, хотя код
   // был исправен. Формат совпадает с тем, чем превью рисует дату.
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
-  const month = tomorrow.toLocaleDateString("en-US", { month: "short" });
-  await expect(preview).toContainText(month);
+  // Язык — интерфейса (русский), а не системы: раньше здесь стояло "Dec".
+  const day = tomorrow.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+  await expect(preview).toContainText(day);
 
   await page.getByRole("button", { name: "Создать", exact: true }).click();
 
@@ -5400,8 +5401,8 @@ test("естественный язык в композере: !приорите
   await expect(page.getByText("созвон", { exact: true })).toBeVisible();
   await expect(page.getByText("завтра 15:00 созвон")).not.toBeVisible();
   const row = page.locator(".task-row", { hasText: "созвон" });
-  await expect(row.locator(".chip-cat")).toHaveText("Работа");
-  await expect(row.locator(".chip-tag")).toHaveText("#важное");
+  await expect(row.locator(".cat-label")).toHaveText("Работа");
+  await expect(row.locator(".task-tag")).toHaveText("#важное");
 });
 
 test("естественный язык в композере: неизвестная категория подсвечивается как ошибка в превью", async ({ page }) => {
@@ -5547,7 +5548,7 @@ test("переключатель: сегменты одной ширины", asy
   await page.getByRole("button", { name: "Задачи", exact: true }).click();
 
   const segWidths = async (i: number) =>
-    await page.locator(".page-head .seg").nth(i).evaluate((seg) =>
+    await page.locator(i === 0 ? ".mode-seg" : ".sub-seg").evaluate((seg) =>
       [...seg.querySelectorAll("button")].map((b) => +b.getBoundingClientRect().width.toFixed(2)));
 
   // Список/Доска — подписи разной длины, ширины должны совпасть.
@@ -5657,7 +5658,7 @@ test("хоткеи: Ctrl+Tab переключает Список/Доску и �
   await page.goto("/");
   await page.getByRole("button", { name: "Задачи", exact: true }).click();
 
-  const activeMode = page.locator(".page-head .seg button.active").first();
+  const activeMode = page.locator(".mode-seg button.active");
   await expect(activeMode).toHaveText("Список");
 
   await page.keyboard.press("Control+Tab");
@@ -5819,11 +5820,10 @@ test("доска: разделитель меняет только свою ко
   expect(await widths(), "битая запись утащила соседей").toEqual([400, 260, 260]);
 });
 
-// v0.10.03: Доска отстала от Списка на три версии — кромка приоритета (v0.9.97),
-// контурный чип категории (v0.9.99) и контекстное меню (v0.9.98) прошли мимо
-// .board-card. Тест держит все три и главную ловушку доски: карточка — это
+// v0.10.03: Доска отстала от Списка на три версии — приоритет, вид категории и
+// контекстное меню прошли мимо .board-card. Тест держит все три и главную ловушку доски: карточка — это
 // <button> с onclick, поэтому правая кнопка не должна заодно открыть модалку.
-test("доска: приоритет кромкой, контурный чип, меню по правой кнопке без модалки", async ({ page }) => {
+test("доска: приоритет столбиками, категория точкой, меню по правой кнопке без модалки", async ({ page }) => {
   await withMock(page);
   await page.goto("/");
   await page.evaluate(() => {
@@ -5843,44 +5843,17 @@ test("доска: приоритет кромкой, контурный чип, 
   const card = page.locator(".board-card", { hasText: "Согласовать смету" });
   await expect(card).toBeVisible();
 
-  // Точки внутри заголовка больше нет — она сдвигала заголовки вправо на свою
-  // ширину, из-за чего в колонке они начинались с разного отступа.
-  await expect(card.locator(".prio-dot")).toHaveCount(0);
+  // Приоритет — столбиками, и их число читается без цвета: у критического три.
+  const bars = card.locator(".prio-bars");
+  await expect(bars).toHaveAttribute("data-priority", "Critical");
+  await expect(bars.locator(".on")).toHaveCount(3);
 
-  // Кромка рисуется в ::before, и её нельзя проверять через getComputedStyle:
-  // тот возвращает объявленное правило даже при content: none, то есть когда на
-  // экране ничего нет. Проверено — с content:none стиль по-прежнему отдавал
-  // 3px и красный. Поэтому цвет снимается со скриншота: это единственное, что
-  // отличает нарисованную полоску от объявленной.
-  // Проверяется тем, что элемент реально занимает место: ::before растягивает
-  // карточку по высоте (top/bottom: 3px), поэтому при content: none её высота
-  // не изменится, а вот сама полоска исчезнет из точки под левым краем. Берётся
-  // стек элементов в этой точке — псевдоэлемент отдаёт свой хозяин, поэтому
-  // сравнивается ширина зазора между текстом и краем карточки.
-  const geom = await card.evaluate((el) => {
-    const cs = getComputedStyle(el);
-    const before = getComputedStyle(el, "::before");
-    const title = el.querySelector(".board-card-title") as HTMLElement;
-    return {
-      padLeft: cs.paddingLeft,
-      content: before.content,
-      width: before.width,
-      bg: before.backgroundColor,
-      titleLeft: title.getBoundingClientRect().left - el.getBoundingClientRect().left,
-    };
-  });
-  // content обязателен: без него правило существует, но ничего не рисует —
-  // getComputedStyle при этом всё равно отдаёт width и цвет.
-  expect(geom.content, "кромка объявлена, но ничего не рисует").toBe('""');
-  expect(geom.width, "у карточки нет кромки приоритета").toBe("3px");
-  expect(geom.bg, "кромка не окрашена в цвет приоритета").toBe("rgb(220, 38, 38)");
-  // Место под кромку зарезервировано, иначе она легла бы на текст.
-  expect(geom.padLeft, "под кромку не отведено место").toBe("13px");
-
-  // Чип категории контурный: заливка зарезервирована за активным фильтром.
-  const chip = card.locator(".chip-cat");
-  await expect(chip).toHaveClass(/chip-cat--edge/);
-  await expect(chip).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  // Категория — точка своего цвета и спокойная подпись, без заливки и рамки.
+  const cat = card.locator(".cat-label");
+  await expect(cat).toHaveText("Работа");
+  await expect(cat).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  const dot = await cat.evaluate(el => getComputedStyle(el, "::before").backgroundColor);
+  expect(dot, "точка категории не окрашена").not.toBe("rgba(0, 0, 0, 0)");
 
   // Правая кнопка открывает то же меню, что и в Списке...
   await card.click({ button: "right" });
@@ -6518,7 +6491,7 @@ test("язык: экраны Задачи и Заметки переведены
   await expect(page.getByRole("button", { name: "Projects" })).toBeVisible();
   await expect(page.getByRole("button", { name: "+ New", exact: true })).toBeVisible();
   // пустое состояние и подсказки под ним — тоже переведены
-  await expect(page.locator(".empty")).toContainText("No active tasks.");
+  await expect(page.locator(".empty")).toContainText("No active tasks");
   // сегменты Активные/История/Корзина
   await expect(page.locator(".seg button", { hasText: "History" })).toBeVisible();
   await expect(page.locator(".seg button", { hasText: "Trash" })).toBeVisible();
@@ -7883,4 +7856,29 @@ test("шапка задач помещается в одну строку при
   const title = (await page.locator(".page-head .page-title").boundingBox())!;
   const add = (await page.getByRole("button", { name: "+ Новая", exact: true }).boundingBox())!;
   expect(add.y, "кнопка «+ Новая» уехала на вторую строку").toBeLessThan(title.y + title.height);
+});
+
+// Доска показывает только активные задачи, поэтому «История», нажатая с доски,
+// раньше не меняла на экране ничего. Возврат к активным приводит обратно на доску.
+test("доска: «История» открывает список истории, «Активные» возвращает доску", async ({ page }) => {
+  await withMock(page);
+  await page.goto("/");
+  await createTask(page, "закрытая задача");
+  await page.locator(".task-row", { hasText: "закрытая задача" }).locator(".task-check").click();
+
+  await page.locator(".mode-seg").getByRole("button", { name: "Доска" }).click();
+  await expect(page.locator(".board")).toBeVisible();
+
+  await page.locator(".sub-seg").getByRole("button", { name: "История" }).click();
+  await expect(page.locator(".board")).toHaveCount(0);
+  await expect(page.locator(".task-list.history", { hasText: "закрытая задача" })).toBeVisible();
+  await expect(page.locator(".mode-seg button.active")).toHaveText("Список");
+
+  await page.locator(".sub-seg").getByRole("button", { name: "Активные" }).click();
+  await expect(page.locator(".board")).toBeVisible();
+
+  // И «Доска» из истории ведёт на доску, а не оставляет в истории.
+  await page.locator(".sub-seg").getByRole("button", { name: "История" }).click();
+  await page.locator(".mode-seg").getByRole("button", { name: "Доска" }).click();
+  await expect(page.locator(".board")).toBeVisible();
 });

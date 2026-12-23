@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Task, CreateTaskPayload, UpdateTaskPayload, Priority, Category, Recurrence, RecurrenceUnit, TaskStatus, ChecklistTemplate } from "../types";
   import ChecklistEditor from "./ChecklistEditor.svelte";
+  import Icon from "./Icon.svelte";
   import Select from "./Select.svelte";
   import { parseChecklist, formatChecklist } from "../checklistText";
   import { api } from "../api/tauri";
@@ -306,14 +307,17 @@
 
 <div role="dialog" aria-modal="true" class="overlay backdrop" onclick={handleBackdropClick}>
   <div class="modal dialog">
-    <h2 class="dialog-title">{isEdit ? t("Редактировать задачу") : t("Новая задача")}</h2>
+    <div class="dialog-head">
+      <h2 class="dialog-title">{isEdit ? t("Редактировать задачу") : t("Новая задача")}</h2>
+      <button type="button" class="btn-icon" title={t("Закрыть")} aria-label={t("Закрыть")} onclick={onClose}><Icon name="x" size={16} /></button>
+    </div>
 
     {#if error}
       <div class="alert" style="margin:0;">{error}</div>
     {/if}
 
     <label class="field">
-      <span class="label">{t("Название *")}</span>
+      <span class="label">{t("Название")}</span>
       <!-- svelte-ignore a11y_autofocus -->
       <input bind:value={title} placeholder={t("Название задачи")} autofocus />
     </label>
@@ -344,7 +348,7 @@
               <div class="template-line">
                 <span style="flex:1;">{tpl.name} <span class="muted">({tpl.items.length})</span></span>
                 <button type="button" class="btn-sm" onclick={() => applyTemplate(tpl)}>{t("Применить")}</button>
-                <button type="button" class="btn-icon btn-danger" title={t("Удалить шаблон")} onclick={() => removeTemplate(tpl.id)}>✕</button>
+                <button type="button" class="btn-icon btn-danger" title={t("Удалить шаблон")} aria-label={t("Удалить шаблон")} onclick={() => removeTemplate(tpl.id)}><Icon name="trash" size={14} /></button>
               </div>
             {/each}
           {/if}
@@ -367,7 +371,7 @@
       {/if}
     </div>
 
-    <div class="pair">
+    <div class="grid">
       <!-- A <div>, not a <label>: the control is a button now, and a label wrapping
            a button would toggle the dropdown on every click of the caption. -->
       <div class="field">
@@ -393,36 +397,45 @@
           options={categoryStore.categories.map(c => ({ value: c.id, label: categoryStore.name(c.id) }))}
         />
       </div>
+      {#if projectStore.active.length > 0 || projectId}
+        <div class="field">
+          <span class="label">{t("Проект")}</span>
+          <Select
+            value={projectId}
+            onChange={(v) => (projectId = v)}
+            ariaLabel={t("Проект")}
+            options={[
+              { value: "", label: t("Без проекта") },
+              ...projectStore.active.map(p => ({ value: p.id, label: p.name })),
+              // a task may hang on an archived project — we do not lose the link
+              ...projectStore.projects
+                .filter(p => p.archived && p.id === projectId)
+                .map(p => ({ value: p.id, label: `${p.name} (${t("архив")})` })),
+            ]}
+          />
+        </div>
+      {/if}
+      {#if isEdit}
+        <div class="field">
+          <span class="label">{t("Статус")}</span>
+          <Select
+            value={status}
+            onChange={(v) => (status = v as TaskStatus)}
+            ariaLabel={t("Статус")}
+            options={statusStore.statuses.map(s => ({ value: s.id, label: statusStore.name(s.id) }))}
+          />
+        </div>
+      {/if}
     </div>
 
-    {#if isEdit && totalTaskMins > 0}
-      <div class="field">
-        <span class="label">{t("Время всего")}</span>
-        <span class="muted" style="font-size:13px;">{t("{n} мин", { n: totalTaskMins })}</span>
-      </div>
-    {/if}
-
-    {#if isEdit}
-      <div class="field">
-        <span class="label">{t("Статус")}</span>
-        <Select
-          value={status}
-          onChange={(v) => (status = v as TaskStatus)}
-          ariaLabel={t("Статус")}
-          options={statusStore.statuses.map(s => ({ value: s.id, label: statusStore.name(s.id) }))}
-        />
-      </div>
-    {/if}
-
     <div class="field recurrence-block">
-      <span class="label">{t("Дедлайн и повтор")}</span>
-      <div class="pair">
+      <div class="grid">
         <label class="field">
-          <span class="sublabel">{recurrenceKey === "None" ? t("Дедлайн") : t("Первое срабатывание")}</span>
+          <span class="label">{recurrenceKey === "None" ? t("Дедлайн") : t("Первое срабатывание")}</span>
           <input type="datetime-local" bind:value={deadline} />
         </label>
         <div class="field">
-          <span class="sublabel">{t("Повтор")}</span>
+          <span class="label">{t("Повтор")}</span>
           <Select
             value={recurrenceKey}
             onChange={(v) => (recurrenceKey = v as typeof recurrenceKey)}
@@ -437,6 +450,10 @@
             ]}
           />
         </div>
+        <label class="field">
+          <span class="label">{t("Теги")}</span>
+          <input bind:value={tagsInput} placeholder={t("через запятую")} />
+        </label>
       </div>
 
       {#if recurrenceKey === "Custom"}
@@ -471,33 +488,9 @@
       {/if}
 
       {#if recurrenceKey !== "None"}
-        <span class="hint">{t("При выполнении задача не закрывается — дедлайн сам сдвинется на следующий срок, задача останется активной.")}</span>
+        <span class="hint">{t("При выполнении задача не закроется, дедлайн сам сдвинется на следующий срок")}</span>
       {/if}
     </div>
-
-    <label class="field">
-      <span class="label">{t("Теги (через запятую)")}</span>
-      <input bind:value={tagsInput} placeholder={t("работа, важное, срочное")} />
-    </label>
-
-    {#if projectStore.active.length > 0 || projectId}
-      <div class="field">
-        <span class="label">{t("Проект")}</span>
-        <Select
-          value={projectId}
-          onChange={(v) => (projectId = v)}
-          ariaLabel={t("Проект")}
-          options={[
-            { value: "", label: t("Без проекта") },
-            ...projectStore.active.map(p => ({ value: p.id, label: p.name })),
-            // a task may hang on an archived project — we do not lose the link
-            ...projectStore.projects
-              .filter(p => p.archived && p.id === projectId)
-              .map(p => ({ value: p.id, label: `${p.name} (${t("архив")})` })),
-          ]}
-        />
-      </div>
-    {/if}
 
     <!-- Dependencies exist only for a saved task: the link is written into a
          separate table keyed by an id a new task does not have yet. Edits here
@@ -515,7 +508,7 @@
                   onclick={() => removeBlocker(b.id)}
                   title={t("Убрать зависимость")}
                   aria-label={t("Убрать зависимость")}
-                >×</button>
+                ><Icon name="x" size={12} /></button>
               </li>
             {/each}
           </ul>
@@ -533,7 +526,9 @@
     {/if}
 
     <div class="actions">
-      <span class="muted" style="font-size:11px;margin-right:auto;"><kbd>Ctrl Enter</kbd> {t("сохранить ·")} <kbd>Esc</kbd> {t("закрыть")}</span>
+      <span class="muted footnote">
+        {#if isEdit && totalTaskMins > 0}{t("Время всего")}: {t("{n} мин", { n: totalTaskMins })}{:else}<kbd>Ctrl Enter</kbd> {isEdit ? t("сохранить") : t("создать")}{/if}
+      </span>
       <button class="btn-ghost" onclick={onClose}>{t("Отмена")}</button>
       <button class="btn-primary" onclick={handleSave} disabled={saving || !title.trim()}>
         {saving ? t("Сохранение...") : isEdit ? t("Сохранить") : t("Создать")}
@@ -583,43 +578,40 @@
 
   .dialog {
     width: 100%;
-    max-width: 500px;
+    max-width: 680px;
     max-height: 90vh;
     overflow-y: auto;
-    padding: 18px 20px;
+    padding: 24px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 16px;
+  }
+
+  .dialog-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
   }
 
   .dialog-title {
     margin: 0;
-    font-size: 15px;
-    font-weight: 700;
+    font-size: 18px;
+    font-weight: 500;
   }
 
-  .pair {
+  /* As many equal columns as there are fields: a new task has no status, and a
+     project appears only once one exists. */
+  .grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
+    grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+    gap: 16px;
   }
 
-  /* Deadline and recurrence are grouped visually: a shared border explains that
-     this is one connected setting rather than two independent fields. */
-  .recurrence-block {
-    padding: 10px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    gap: 8px;
-  }
+  .recurrence-block { gap: 12px; }
 
-  .sublabel {
-    font-size: 11px;
-    color: var(--text-secondary);
-  }
 
   .hint {
-    font-size: 11px;
+    font-size: 12px;
     color: var(--text-secondary);
   }
 
@@ -642,14 +634,35 @@
   }
 
   .day-chip {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    font-size: 12px;
+    position: relative;
+    padding: 5px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-size: 13px;
+    color: var(--text-secondary);
   }
 
+  .day-chip:has(input:checked) {
+    background: var(--bg-hover);
+    border-color: var(--text-secondary);
+    color: var(--text-primary);
+  }
+
+  .day-chip:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  /* The checkbox covers its chip and is invisible: the chip shows the state, while
+     the keyboard and screen readers still get a real checkbox. */
   .day-chip input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
     margin: 0;
+    opacity: 0;
+    cursor: pointer;
   }
 
   /* The subtask checklist moved into ChecklistEditor — the row styles live there
@@ -688,6 +701,9 @@
     gap: 8px;
     align-items: center;
     justify-content: flex-end;
-    margin-top: 4px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
   }
+
+  .footnote { font-size: 12px; margin-right: auto; }
 </style>

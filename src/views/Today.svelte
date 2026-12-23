@@ -9,6 +9,7 @@
 
   // `t` is taken here by a local variable, so the translation helper is imported as `tr`.
   import { t as tr, i18n } from "../lib/i18n.svelte";
+  import { deadlineInfo } from "../lib/taskDates";
   import { hhmm, pad2, localeTag } from "../lib/datetime";
   import { daySpan, type Span } from "../lib/dayFunnel";
   // A task opens right here, without leaving for the Tasks screen
@@ -85,20 +86,6 @@
     const h = Math.floor(mins / 60), m = mins % 60;
     return h > 0 ? tr("{h} ч {m} мин", { h, m }) : tr("{n} мин", { n: m });
   });
-
-  // When it was due, in as few characters as the row has. That it is late is said
-  // by the colour and, for those who do not see it, by the tooltip.
-  function deadlineInfo(iso: string): { label: string; hint: string; overdue: boolean } {
-    const d = new Date(iso);
-    const startOfDay = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-    const daysAgo = Math.round((startOfDay(now) - startOfDay(d)) / 864e5);
-    const overdue = d.getTime() < now.getTime();
-    const label = daysAgo === 0 ? hhmm(d)
-      : daysAgo === 1 ? tr("вчера {time}", { time: hhmm(d) })
-      : d.toLocaleDateString(localeTag(i18n.lang), { day: "numeric", month: "short" });
-    const hint = !overdue ? "" : daysAgo === 0 ? tr("просрочено") : tr("просрочено {n} дн", { n: daysAgo });
-    return { label, hint, overdue };
-  }
 
   // Deadlines today plus overdue ones: not time blocks but a separate task list.
   const dueTasks = $derived.by(() =>
@@ -191,7 +178,7 @@
         {:else}
           <ul class="due-list">
             {#each dueTasks as t (t.id)}
-              {@const dl = deadlineInfo(t.deadline!)}
+              {@const dl = deadlineInfo(t.deadline!, now, i18n.lang)}
               <li class="due-row">
                 <button
                   class="task-check"

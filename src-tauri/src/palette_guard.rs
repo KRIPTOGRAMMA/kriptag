@@ -187,30 +187,26 @@ mod tests {
     }
 
     #[test]
-    fn solid_category_chip_keeps_its_label_readable() {
-        // .chip-cat--solid fills the chip with the category's colour and puts the
-        // label on top, its colour picked per chip by onAccentText().
+    fn category_dots_are_visible_on_their_surfaces() {
+        // A category is an 8px dot beside its name, on the page and on cards. The bar
+        // is below WCAG's 3:1 for graphics on purpose: that one applies to a graphic
+        // needed to understand the content, and here the name is always next to it in
+        // ordinary text. This only keeps a dot from fading into the page; the light
+        // theme's yellow (2.07) is the closest to it.
         //
-        // The bar is AA for body text. It has to be 4.5: the worst possible fill
-        // is a mid-grey (#7a7a7a), and even there the better of black and white
-        // reaches 4.29 — so any looser threshold is one no colour can fail, and
-        // the guard would be decoration.
-        //
-        // NB: the chips on screen read their colour from the categories table,
-        // not from these tokens (see migration 0015). What this pins down is the
+        // NB: the dots on screen read their colour from the categories table, not
+        // from these tokens (see migration 0015). What this pins down is the
         // shipped palette. An existing user's colours cannot be fixed from here,
         // and the migration must not be edited to chase them — sqlx verifies the
         // checksums of migrations it has already applied.
         for selector in [":root", ".dark"] {
             let block = theme_block(selector);
             for name in ["cat-work", "cat-study", "cat-home", "cat-health", "cat-other"] {
-                let fill = token(block, name);
-                let best = contrast("#ffffff", &fill).max(contrast("#141414", &fill));
-                assert!(
-                    best >= 4.5,
-                    "{selector}: --{name} = {fill} — подпись на сплошном чипе {best:.2}, \
-                     ни белая, ни тёмная не читается"
-                );
+                let dot = token(block, name);
+                for ground in ["bg-primary", "bg-card"] {
+                    let c = contrast(&dot, &token(block, ground));
+                    assert!(c >= 2.0, "{selector}: --{name} = {dot} на --{ground}: {c:.2}");
+                }
             }
         }
     }

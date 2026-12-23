@@ -156,7 +156,6 @@ export const EN: Record<string, string> = {
   "Добавить блокер...": "Add blocker...",
   "Убрать зависимость": "Remove dependency",
   "Дедлайн": "Deadline",
-  "Дедлайн и повтор": "Deadline and recurrence",
   "Без повтора": "No recurrence",
   "Высокий": "High",
   "Средний": "Medium",
@@ -186,7 +185,6 @@ export const EN: Record<string, string> = {
     "Text from the clipboard — you can edit it before saving",
 
   // --- Tasks: header, filters, bulk actions ---
-  "{active} актив. · {history} в истории": "{active} active · {history} in history",
   "Фильтр по проекту": "Filter by project",
   "ИИ посоветует, чем заняться сейчас — по блокам, дедлайнам и приоритетам":
     "AI will suggest what to work on now — based on blocks, deadlines and priorities",
@@ -222,8 +220,6 @@ export const EN: Record<string, string> = {
   "Спросить": "Ask",
   "Ищу...": "Looking...",
   "По заметкам": "From notes",
-  "Нет активных задач.": "No active tasks.",
-  "Создайте первую: «+ Новая» или Ctrl+Shift+N": "Create the first one: “+ New” or Ctrl+Shift+N",
   "История пуста": "History is empty",
   "Корзина пуста": "Trash is empty",
   "Удалить навсегда": "Delete permanently",
@@ -231,12 +227,6 @@ export const EN: Record<string, string> = {
   "+ Колонка": "+ Column",
   "Название статуса": "Status name",
   "Сегодня:": "Today:",
-  "Быстрая задача… (!приоритет @категория #тег, завтра 15:00 — Shift+Enter подзадача, Ctrl+Enter создать)":
-    "Quick task… (!priority @category #tag, tomorrow 15:00 — Shift+Enter subtask, Ctrl+Enter create)",
-  "✓ Выполненные задачи. Повторяющиеся не попадают сюда — они остаются активными.":
-    "✓ Completed tasks. Recurring ones don’t land here — they stay active.",
-  "🗑 Удалённые задачи. Восстановить можно в любой момент, пока не нажато «Удалить навсегда».":
-    "🗑 Deleted tasks. You can restore them any time until “Delete permanently” is pressed.",
 
   // --- Tasks: projects ---
   "Удалить проект (задачи останутся без проекта)": "Delete project (tasks will keep no project)",
@@ -251,7 +241,6 @@ export const EN: Record<string, string> = {
   "— без проекта —": "— no project —",
 
   // --- Tasks: smart lists ---
-  "+ Список": "+ List",
   // The built-in smart lists' names are defined in code (BUILTIN_SMART_LISTS), so
   // they are translated where they are rendered rather than in the constant.
   "Просроченные": "Overdue",
@@ -363,7 +352,6 @@ export const EN: Record<string, string> = {
   // --- Task modal ---
   "Редактировать задачу": "Edit task",
   "Первое срабатывание": "First occurrence",
-  "Название *": "Name *",
   "Название задачи": "Task title",
   // Row context menu: one click renames in place, so the modal needs a named entry
   // — a double click is not something the interface can advertise on its own.
@@ -383,8 +371,6 @@ export const EN: Record<string, string> = {
   "Единица интервала": "Interval unit",
   "По дням недели": "By weekdays",
   "Каждые": "Every",
-  "При выполнении задача не закрывается — дедлайн сам сдвинется на следующий срок, задача останется активной.":
-    "Completing it doesn’t close the task — the deadline shifts to the next occurrence and the task stays active.",
   "Подзадачи": "Subtasks",
   "Ширина колонки «{name}»": "Width of the \"{name}\" column",
   "Подзадача на строку (Enter — ещё строка)": "One subtask per line (Enter — new line)",
@@ -393,8 +379,6 @@ export const EN: Record<string, string> = {
   "Название шаблона": "Template name",
   "Нет сохранённых шаблонов": "No saved templates",
   "Удалить шаблон": "Delete template",
-  "Теги (через запятую)": "Tags (comma-separated)",
-  "работа, важное, срочное": "work, important, urgent",
 
   // --- Quick capture ---
   "Заголовок...": "Title...",
@@ -406,7 +390,6 @@ export const EN: Record<string, string> = {
   "Закрепите задачу или заметку кнопкой-молнией в списке — этот хоткей будет открывать её сразу на правку.":
     "Pin a task or note with the lightning button in the list — this hotkey will open it straight for editing.",
   "закрыть": "close",
-  "сохранить ·": "save ·",
 
   // --- Note editor ---
   "Открыть заметку": "Open note",
@@ -769,7 +752,6 @@ export const EN: Record<string, string> = {
   "Сбросит флаг onboarding_complete и покажет онбординг заново": "Resets the onboarding_complete flag and shows onboarding again",
   "Сбросить к дефолту": "Reset to default",
   "Сбросить онбординг": "Reset onboarding",
-  "сегодня {time}": "today {time}",
   "Система не отдала эти комбинации (заняты другим приложением):": "The system did not grant these combinations (taken by another app):",
   "Скачать модель": "Download model",
   "Скопировано ✓": "Copied ✓",
@@ -921,4 +903,23 @@ export const EN: Record<string, string> = {
   "Быстрая задача": "Quick task",
   "Быстрая заметка": "Quick note",
   "Заметка из буфера": "Note from clipboard",
+
+  // Tasks screen, after the redesign
+  "завтра {time}": "tomorrow {time}",
+  "Вчера": "Yesterday",
+  "Без даты": "No date",
+  "В истории: {n}": "In history: {n}",
+  "В корзине: {n}": "In trash: {n}",
+  "Активные: {n}": "Active: {n}",
+  "!приоритет @категория #тег завтра 15:00": "!priority @category #tag tomorrow 15:00",
+  "подзадача": "subtask",
+  "создать": "create",
+  "сохранить": "save",
+  "Нет активных задач": "No active tasks",
+  "Создайте первую здесь или из любого окна:": "Create the first one here or from any window:",
+  "Повторяющиеся задачи сюда не попадают, они остаются активными": "Recurring tasks do not appear here, they stay active",
+  "Задачу можно восстановить в любой момент, пока она не удалена навсегда": "A task can be restored at any time until it is deleted permanently",
+  "Удалена": "Deleted",
+  "через запятую": "comma-separated",
+  "При выполнении задача не закроется, дедлайн сам сдвинется на следующий срок": "Completing the task will not close it, the deadline moves to the next occurrence",
 };

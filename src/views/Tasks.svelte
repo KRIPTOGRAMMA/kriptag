@@ -9,18 +9,19 @@
   import { pinnedStore } from "../lib/stores/pinned.svelte";
   import { api } from "../lib/api/tauri";
   import { parseComposer, parseTaskText, matchCategoryQuery, SUBTASK_PREFIX } from "../lib/composer";
-  import { t, tErr } from "../lib/i18n.svelte";
+  import { t, tErr, i18n } from "../lib/i18n.svelte";
   import TaskModal from "../lib/components/TaskModal.svelte";
   import ChecklistEditor from "../lib/components/ChecklistEditor.svelte";
   import { parseChecklist, formatChecklist } from "../lib/checklistText";
   import TaskHistoryDetail from "../lib/components/TaskHistoryDetail.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import PriorityBars from "../lib/components/PriorityBars.svelte";
   import ContextMenu from "../lib/components/ContextMenu.svelte";
   import type { Task, Subtask, Category, CreateTaskPayload, UpdateTaskPayload, Project, GoalSnapshot, ActiveSession, SmartListFilter } from "../lib/types";
-  import { hhmm } from "../lib/datetime";
+  import { hhmm, localeTag } from "../lib/datetime";
   import { isTypingTarget, actionForKey, nextIndex, reconcileIndex } from "../lib/listnav";
   import { unblockCounts } from "../lib/blockers";
-  import { onAccentText } from "../lib/surfaces";
+  import { deadlineInfo, groupByDay } from "../lib/taskDates";
   import { loadUiState, saveUiState, restoreOneOf, restoreValid, restoreNumber, restoreNumberMap } from "../lib/uistate";
 
   type AiResult = { task_id: string; type: string; result?: string; error?: string };
@@ -96,6 +97,16 @@
     el.addEventListener("pointerup", up);
   }
   $effect(() => { saveUiState({ taskViewMode: viewMode }); });
+
+  // The board only has active tasks. History and the Trash are lists, so they show
+  // as lists even while the board is the chosen mode — opening History from the
+  // board used to do nothing visible at all.
+  const showBoard = $derived(viewMode === "board" && listSubView === "active");
+
+  function setMode(mode: "list" | "board") {
+    viewMode = mode;
+    if (mode === "board") listSubView = "active";
+  }
 
   // Projects: the list filter ("all" | "none" | id) and the management modal
   let projectFilter = $state<string>("all");
@@ -929,7 +940,7 @@
     // A modal still wins: Tab inside one is moving between its fields.
     if (e.ctrlKey && !e.altKey && e.code === "Tab" && !editingTask && !historyDetailTask) {
       e.preventDefault();
-      viewMode = viewMode === "list" ? "board" : "list";
+      setMode(showBoard ? "list" : "board");
       return;
     }
 
@@ -1090,23 +1101,11 @@
     return null;
   }
 
-  // A compact deadline: "today 18:00", "tomorrow", "3 d", "2 d overdue"
-  function deadlineInfo(iso: string): { label: string; overdue: boolean } {
-    const d = new Date(iso);
-    const now = new Date();
-    const startOfDay = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-    const dayDiff = Math.round((startOfDay(d) - startOfDay(now)) / 864e5);
+  const due = (iso: string) => deadlineInfo(iso, new Date(), i18n.lang);
 
-    if (d.getTime() < now.getTime()) {
-      return { label: dayDiff === 0 ? t("просрочено") : t("просрочено {n} дн", { n: -dayDiff }), overdue: true };
-    }
-    if (dayDiff === 0) {
-      return { label: t("сегодня {time}", { time: d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) }), overdue: false };
-    }
-    if (dayDiff === 1) return { label: t("завтра"), overdue: false };
-    if (dayDiff < 7) return { label: t("{n} дн", { n: dayDiff }), overdue: false };
-    return { label: d.toLocaleDateString([], { day: "numeric", month: "short" }), overdue: false };
-  }
+  const historyGroups = $derived(
+    groupByDay(taskStore.historyTasks, task => task.completed_at, new Date(), i18n.lang)
+  );
 
   taskStore.load();
 
@@ -1195,6 +1194,13 @@
   ></div>
 {/snippet}
 
+{#snippet dueLabel(iso: string | null)}
+  {@const dl = iso ? due(iso) : null}
+  <!-- Rendered even without a deadline: the empty cell keeps the category column
+       on one line down the list. -->
+  <span class="due" class:overdue={dl?.overdue} title={dl ? [dl.full, dl.hint].filter(Boolean).join(", ") : undefined}>{dl?.label ?? ""}</span>
+{/snippet}
+
 {#snippet taskRow(task: Task)}
   {@const busy = aiLoadingId === task.id}
   {@const blocked = task.blocked_by.length > 0}
@@ -1206,7 +1212,6 @@
   {@const unblocksCount = unblocks.get(task.id) ?? 0}
   <li
     class="task-row"
-    style="--prio: var(--prio-{task.priority.toLowerCase()});"
     class:dragging={dragTaskId === task.id}
     class:drop-target={dropTargetId === task.id}
     class:selected={selectedIds.has(task.id)}
@@ -1229,6 +1234,8 @@
       title={blocked ? t("Заблокирована: {tasks}", { tasks: blockerNames }) : t("Выполнить")}
       aria-label={t("Выполнить задачу")}
     ></button>
+
+    <PriorityBars priority={task.priority} />
 
     <div
       class="task-main"
@@ -1262,10 +1269,16 @@
           aria-label={t("Название задачи")}
         />
       {:else}
-        <div class="task-title" title="{t('Приоритет')}: {PRIORITY_LABELS[task.priority]}">
-          {task.title}
+        <div class="task-line">
+          <div class="task-title" title="{task.title}&#10;{t('Приоритет')}: {PRIORITY_LABELS[task.priority]}">{task.title}</div>
           {#if recurrenceLabel(task.recurrence)}
             <span class="muted" title={recurrenceLabel(task.recurrence)}>↻</span>
+          {/if}
+          {#if trackingId === task.id}
+            <span class="tracking-dot" title={t("Идёт трекинг")}><Icon name="play" size={10} /></span>
+          {/if}
+          {#if task.tags.length > 0}
+            <span class="task-tags">{#each task.tags as tag}<span class="task-tag">#{tag}</span>{/each}</span>
           {/if}
         </div>
       {/if}
@@ -1288,45 +1301,34 @@
 
     <div class="task-meta">
       <button
-        class="chip chip-sub"
+        class="chip-sub"
         class:has-subs={task.subtasks.length > 0}
         class:subs-done={task.subtasks.length > 0 && doneCount(task) === task.subtasks.length}
+        class:open={isExpanded(task)}
+        aria-expanded={isExpanded(task)}
         onclick={() => expanded[task.id] = !isExpanded(task)}
         title={task.subtasks.length > 0 ? t("Подзадачи") : t("Добавить подзадачу")}
-      >{isExpanded(task) ? "▾" : "▸"}
-        {#if task.subtasks.length > 0}
-          <span class="sub-track"><span class="sub-fill" style="width:{Math.round(doneCount(task) / task.subtasks.length * 100)}%"></span></span>
-          {doneCount(task)}/{task.subtasks.length}
-        {:else}+{/if}</button>
-      {#each task.tags as tag}
-        <span class="chip chip-tag">#{tag}</span>
-      {/each}
-      <!-- Outlined rather than filled: up to four chips sit side by side on a row,
-           and the solid weight is reserved for the active category filter. -->
-      <span class="chip chip-cat chip-cat--edge" style="--cat: {categoryStore.color(task.category)}">{categoryStore.name(task.category)}</span>
-      {#if task.deadline}
-        {@const dl = deadlineInfo(task.deadline)}
-        <span class="chip" class:chip-danger={dl.overdue}><Icon name="flag" size={11} /> {dl.label}</span>
-      {/if}
+      >{#if task.subtasks.length > 0}{doneCount(task)}/{task.subtasks.length}<span class="chevron"><Icon name="chevron" size={12} /></span>{:else}<Icon name="plus" size={14} />{/if}</button>
+      <span class="cat-label" style="--cat: {categoryStore.color(task.category)}"><span class="cat-name">{categoryStore.name(task.category)}</span></span>
+      {@render dueLabel(task.deadline)}
     </div>
-
   </li>
 
   {#if subtasksPreview && subtasksPreview.taskId === task.id}
     <li class="task-sub-panel">
-      <div class="sub-preview-head">
-        <span class="section-title" style="margin:0;">{t("ИИ предлагает подзадачи")}</span>
-        <div style="display:flex;gap:6px;">
-          <button class="btn-sm btn-primary" onclick={() => acceptAllSubtasks(task.id, subtasksPreview!.items)}>{t("Принять все")}</button>
-          <button class="btn-sm" onclick={() => subtasksPreview = null}>{t("Закрыть")}</button>
+      <div class="sub-preview">
+        <span class="muted">{t("ИИ предлагает подзадачи")}</span>
+        {#each subtasksPreview.items as subtask}
+          <div class="sub-line">
+            <span style="flex:1;">{subtask}</span>
+            <button class="btn-sm" onclick={() => acceptSubtask(task.id, subtask)}>{t("+ Добавить")}</button>
+          </div>
+        {/each}
+        <div class="sub-preview-actions">
+          <button class="btn-sm" onclick={() => acceptAllSubtasks(task.id, subtasksPreview!.items)}>{t("Принять все")}</button>
+          <button class="btn-sm btn-ghost" onclick={() => subtasksPreview = null}>{t("Закрыть")}</button>
         </div>
       </div>
-      {#each subtasksPreview.items as subtask}
-        <div class="sub-line">
-          <span style="flex:1;">{subtask}</span>
-          <button class="btn-sm" onclick={() => acceptSubtask(task.id, subtask)}>{t("+ Добавить")}</button>
-        </div>
-      {/each}
     </li>
   {/if}
 
@@ -1396,7 +1398,7 @@
             {p.archived ? t("Вернуть") : t("Архив")}
           </button>
           <button class="btn-icon btn-danger" title={t("Удалить проект (задачи останутся без проекта)")}
-            onclick={() => projectStore.remove(p.id)}>✕</button>
+            aria-label={t("Удалить")} onclick={() => projectStore.remove(p.id)}><Icon name="trash" size={14} /></button>
         </div>
         {#if !p.archived}
           <div class="proj-goal">
@@ -1525,19 +1527,18 @@
   </div>
 {/if}
 
-<div class="page" class:board-mode={viewMode === "board"}>
+<div class="page" class:board-mode={showBoard}>
   <div class="page-head">
     <h1 class="page-title">{t("Задачи")}</h1>
     <span class="muted count">
-      {t("{active} актив. · {history} в истории", {
-        active: taskStore.activeTasks.length,
-        history: taskStore.historyTasks.length,
-      })}
+      {#if listSubView === "history"}
+        {t("В истории: {n}", { n: taskStore.historyTasks.length })}
+      {:else if listSubView === "trash"}
+        {t("В корзине: {n}", { n: taskStore.deletedTasks.length })}
+      {:else}
+        {t("Активные: {n}", { n: taskStore.activeTasks.length })}
+      {/if}
     </span>
-    <div class="seg">
-      <button class:active={viewMode === "list"} onclick={() => viewMode = "list"}>{t("Список")}</button>
-      <button class:active={viewMode === "board"} onclick={() => viewMode = "board"}>{t("Доска")}</button>
-    </div>
     <span style="flex:1 0 0;"></span>
     <input
       bind:value={searchQuery}
@@ -1557,16 +1558,23 @@
     {#if aiEnabled}
       <button onclick={askWhatNow} disabled={whatNowPending}
         title={t("ИИ посоветует, чем заняться сейчас — по блокам, дедлайнам и приоритетам")}>
-        {#if whatNowPending}{t("Думаю…")}{:else}<Icon name="target" size={12} /> {t("Что сейчас?")}{/if}
+        {#if whatNowPending}{t("Думаю…")}{:else}{t("Что сейчас?")}{/if}
       </button>
     {/if}
     <button onclick={() => { showProjects = true; projectStore.load(); }}>{t("Проекты")}</button>
-    <div class="seg">
-      <button class:active={listSubView === "active"} onclick={() => listSubView = "active"}>{t("Активные")}</button>
-      <button class:active={listSubView === "history"} onclick={() => listSubView = "history"}>{t("История")}</button>
-      <button class:active={listSubView === "trash"} onclick={() => { listSubView = "trash"; taskStore.loadDeleted(); }}>{t("Корзина")}</button>
-    </div>
     <button class="btn-primary" onclick={() => { boardCreateStatus = "Todo"; showCreateModal = true; }}>{t("+ Новая")}</button>
+
+    <div class="head-tabs">
+      <div class="seg sub-seg">
+        <button class:active={listSubView === "active"} onclick={() => listSubView = "active"}>{t("Активные")}</button>
+        <button class:active={listSubView === "history"} onclick={() => listSubView = "history"}>{t("История")}</button>
+        <button class:active={listSubView === "trash"} onclick={() => { listSubView = "trash"; taskStore.loadDeleted(); }}>{t("Корзина")}</button>
+      </div>
+      <div class="seg mode-seg">
+        <button class:active={!showBoard} onclick={() => setMode("list")}>{t("Список")}</button>
+        <button class:active={showBoard} onclick={() => setMode("board")}>{t("Доска")}</button>
+      </div>
+    </div>
   </div>
 
   <!-- Store errors are finally visible. taskStore.error used to be set but never
@@ -1577,7 +1585,7 @@
   {#if taskStore.error}
     <div class="alert task-error" role="alert">
       <span>{tErr(taskStore.error)}</span>
-      <button class="btn-sm" onclick={() => taskStore.clearError()} title={t("Скрыть")}>✕</button>
+      <button class="btn-sm" aria-label={t("Скрыть")} onclick={() => taskStore.clearError()} title={t("Скрыть")}><Icon name="x" size={14} /></button>
     </div>
   {/if}
 
@@ -1606,14 +1614,14 @@
       <button class="btn-sm" disabled={bulkBusy} onclick={bulkComplete}>{t("Выполнить")}</button>
       <button class="btn-sm btn-danger" disabled={bulkBusy} onclick={bulkDelete}>{t("Удалить")}</button>
       <span style="flex:1;"></span>
-      <button class="btn-icon" title={t("Снять выбор")} onclick={clearSelection}>✕</button>
+      <button class="btn-icon" title={t("Снять выбор")} aria-label={t("Снять выбор")} onclick={clearSelection}><Icon name="x" size={14} /></button>
     </div>
   {/if}
 
   {#if aiError}
-    <div class="ai-error">
+    <div class="alert ai-error" role="alert">
       <span>{tErr(aiError)}</span>
-      <button class="btn-icon" style="color:white;" onclick={() => aiError = null}>✕</button>
+      <button class="btn-icon" title={t("Скрыть")} aria-label={t("Скрыть")} onclick={() => aiError = null}><Icon name="x" size={14} /></button>
     </div>
   {/if}
 
@@ -1621,11 +1629,11 @@
     <div class="what-now card">
       <span class="what-now-icon"><Icon name="target" size={16} /></span>
       <span class="what-now-text">{whatNow}</span>
-      <button class="btn-icon" onclick={() => whatNow = null}>✕</button>
+      <button class="btn-icon" title={t("Скрыть")} aria-label={t("Скрыть")} onclick={() => whatNow = null}><Icon name="x" size={14} /></button>
     </div>
   {/if}
 
-  {#if viewMode === "board"}
+  {#if showBoard}
     <!-- The board reports its own distance from the top of the window, so the
          columns can reach the bottom edge exactly. It cannot be a constant: the
          header wraps at narrow widths, and the filter chips, the error bar and
@@ -1661,7 +1669,7 @@
           <div class="column-head">
             <span class="column-title" style="--cat: {col.color}">{statusStore.name(col.id)}</span>
             <span class="muted column-count">{boardTasksFor(col.id).length}</span>
-            <button class="btn-icon" title={t("Новая задача")} onclick={() => openBoardCreate(col.id)}>+</button>
+            <button class="btn-icon" title={t("Новая задача")} aria-label={t("Новая задача")} onclick={() => openBoardCreate(col.id)}><Icon name="plus" size={14} /></button>
           </div>
 
           <div class="column-body">
@@ -1669,7 +1677,6 @@
               {@const cardBlocked = task.blocked_by.length > 0}
               <button
                 class="board-card"
-                style="--prio: var(--prio-{task.priority.toLowerCase()});"
                 title={cardBlocked
                   ? t("Заблокирована: {tasks}", { tasks: task.blocked_by.map(b => b.title).join(", ") })
                   : `${t('Приоритет')}: ${PRIORITY_LABELS[task.priority]}`}
@@ -1682,32 +1689,28 @@
                 oncontextmenu={(e) => openRowMenu(e, task)}
               >
                 <div class="board-card-title">
-                  {task.title}
+                  <span class="board-card-text">{task.title}</span>
                   {#if trackingId === task.id}
                     <span class="tracking-dot" title={t("Идёт трекинг")}><Icon name="play" size={10} /></span>
                   {/if}
                 </div>
+                {#if task.tags.length > 0}
+                  <div class="board-card-tags">{#each task.tags as tag}<span class="task-tag">#{tag}</span>{/each}</div>
+                {/if}
                 <div class="board-card-meta">
-                  <span class="chip chip-cat chip-cat--edge" style="--cat: {categoryStore.color(task.category)}">{categoryStore.name(task.category)}</span>
-                  <!-- Only the count, without the list's progress bar and without
-                       the "+" for an empty task: in the list that chip is a button
-                       that unfolds the subtask editor below the row, and a card has
-                       nowhere to unfold into. So it stays a plain chip — a card that
-                       has no subtasks simply says nothing. -->
+                  <PriorityBars priority={task.priority} />
+                  <span class="cat-label" style="--cat: {categoryStore.color(task.category)}"><span class="cat-name">{categoryStore.name(task.category)}</span></span>
+                  <!-- Only the count: in the list it is a button that unfolds the
+                       subtask editor below the row, and a card has nowhere to
+                       unfold into. Without subtasks a card simply says nothing. -->
                   {#if task.subtasks.length > 0}
                     <span
-                      class="chip chip-subs"
+                      class="chip-subs"
                       class:subs-done={doneCount(task) === task.subtasks.length}
                       title={t("Подзадачи")}
                     >{doneCount(task)}/{task.subtasks.length}</span>
                   {/if}
-                  {#if task.deadline}
-                    {@const dl = deadlineInfo(task.deadline)}
-                    <span class="chip" class:chip-danger={dl.overdue}><Icon name="flag" size={10} /> {dl.label}</span>
-                  {/if}
-                  {#each task.tags as tag}
-                    <span class="chip chip-tag">#{tag}</span>
-                  {/each}
+                  {#if task.deadline}{@render dueLabel(task.deadline)}{/if}
                 </div>
               </button>
             {:else}
@@ -1739,10 +1742,10 @@
   {:else}
   {#if listSubView === "active"}
   {#if todayBlocks.length > 0 && !searchQuery.trim()}
-    <div class="day-plan card">
+    <div class="day-plan">
       <span class="day-plan-label">{t("Сегодня:")}</span>
       {#each todayBlocks as t (t.id)}
-        <button class="chip day-plan-chip" onclick={() => editingTask = t} title={t.title}>
+        <button class="day-plan-chip" onclick={() => editingTask = t} title={t.title}>
           <span class="day-plan-time">{blockTime(t)}</span> {t.title}
         </button>
       {/each}
@@ -1750,79 +1753,82 @@
   {/if}
 
   {#if !searchQuery.trim()}
-    <div class="smart-lists">
-      <button
-        class="chip smart-list-chip"
-        class:active-toggle={activeSmartListId === null}
-        onclick={() => activeSmartListId = null}
-      >{t("Все")}</button>
-      {#each BUILTIN_SMART_LISTS as l (l.id)}
+    <div class="filters">
+      <div class="smart-lists">
         <button
-          class="chip smart-list-chip"
-          class:active-toggle={activeSmartListId === l.id}
-          onclick={() => activeSmartListId = activeSmartListId === l.id ? null : l.id}
-        >{t(l.name)}</button>
-      {/each}
-      {#each smartListStore.lists as l (l.id)}
-        <span class="chip smart-list-chip custom" class:active-toggle={activeSmartListId === l.id}>
-          <button class="smart-list-name" onclick={() => activeSmartListId = activeSmartListId === l.id ? null : l.id}>{l.name}</button>
-          <button class="smart-list-remove" title={t("Удалить список")} onclick={() => removeSmartList(l.id)}>✕</button>
-        </span>
-      {/each}
-      <button class="chip smart-list-chip smart-list-add" title={t("Создать умный список")} onclick={() => showSmartListModal = true}>{t("+ Список")}</button>
-    </div>
-
-    <!-- The category filter (v0.9.99). A separate row from the smart lists above:
-         those are saved queries, these are one attribute of a task, and merging
-         them would suggest picking one cancels the other. -->
-    {#if categoryStore.categories.length > 0}
-      <div class="cat-filter">
-        <button
-          class="chip"
-          class:chip-cat--solid={categoryFilter === "all"}
-          style={categoryFilter === "all" ? `--cat: var(--text-secondary); --on-cat: var(--bg-card)` : ""}
-          onclick={() => categoryFilter = "all"}
+          class="smart-list-chip"
+          class:active-toggle={activeSmartListId === null}
+          onclick={() => activeSmartListId = null}
         >{t("Все")}</button>
-        {#each categoryStore.categories as c (c.id)}
-          {@const on = categoryFilter === c.id}
+        {#each BUILTIN_SMART_LISTS as l (l.id)}
           <button
-            class="chip chip-cat"
-            class:chip-cat--solid={on}
-            class:chip-cat--edge={!on}
-            style="--cat: {c.color}; --on-cat: {onAccentText(c.color)}"
-            onclick={() => categoryFilter = on ? "all" : c.id}
-          >{categoryStore.name(c.id)}</button>
+            class="smart-list-chip"
+            class:active-toggle={activeSmartListId === l.id}
+            onclick={() => activeSmartListId = activeSmartListId === l.id ? null : l.id}
+          >{t(l.name)}</button>
         {/each}
+        {#each smartListStore.lists as l (l.id)}
+          <span class="smart-list-chip custom" class:active-toggle={activeSmartListId === l.id}>
+            <button class="smart-list-name" onclick={() => activeSmartListId = activeSmartListId === l.id ? null : l.id}>{l.name}</button>
+            <button class="smart-list-remove" title={t("Удалить список")} aria-label={t("Удалить список")} onclick={() => removeSmartList(l.id)}><Icon name="x" size={12} /></button>
+          </span>
+        {/each}
+        <button class="smart-list-chip smart-list-add" title={t("Создать умный список")} aria-label={t("Создать умный список")} onclick={() => showSmartListModal = true}><Icon name="plus" size={14} /></button>
       </div>
-    {/if}
+
+      <!-- A separate group from the smart lists: those are saved queries, these are
+           one attribute of a task, and merging them would suggest picking one
+           cancels the other. The second click on a category, or the cross that
+           appears in it, takes the filter off. -->
+      {#if categoryStore.categories.length > 0}
+        <div class="cat-filter">
+          {#each categoryStore.categories as c (c.id)}
+            {@const on = categoryFilter === c.id}
+            <button
+              class="cat-label cat-filter-item"
+              class:active={on}
+              aria-pressed={on}
+              style="--cat: {c.color}"
+              onclick={() => categoryFilter = on ? "all" : c.id}
+            >{categoryStore.name(c.id)}{#if on}<Icon name="x" size={12} />{/if}</button>
+          {/each}
+        </div>
+      {/if}
+    </div>
   {/if}
 
   {#if !searchQuery.trim()}
-    <div class="composer card">
+    <div class="composer">
+      <span class="composer-plus"><Icon name="plus" size={16} /></span>
       <textarea
         class="composer-input"
         bind:this={composerEl}
         bind:value={composerText}
         onkeydown={composerKeydown}
         rows={composerRows}
-        placeholder={t("Быстрая задача… (!приоритет @категория #тег, завтра 15:00 — Shift+Enter подзадача, Ctrl+Enter создать)")}
+        placeholder={t("Быстрая задача")}
       ></textarea>
       {#if composerDraft.title}
         <button class="btn-primary btn-sm composer-send" disabled={composerBusy} onclick={submitComposer}>
           {composerBusy ? "…" : t("Создать")}
         </button>
       {/if}
+      <!-- The syntax while the field is idle, the keys once it is being typed in. -->
+      {#if !composerText}
+        <span class="composer-hint idle">{t("!приоритет @категория #тег завтра 15:00")}</span>
+      {/if}
+      <span class="composer-hint typing"><kbd>Shift Enter</kbd> {t("подзадача")} <kbd>Ctrl Enter</kbd> {t("создать")}</span>
     </div>
     {#if composerDraft.title && (composerMeta.priority || composerMeta.categoryQuery || composerMeta.tags.length > 0 || composerMeta.deadline)}
       <div class="composer-preview">
         {#if composerMeta.priority}
-          <span class="chip" style="--prio: var(--prio-{composerMeta.priority.toLowerCase()});">
-            <span class="prio-dot"></span> {PRIORITY_LABELS[composerMeta.priority]}
+          <span class="chip">
+            <PriorityBars priority={composerMeta.priority} /> {PRIORITY_LABELS[composerMeta.priority]}
           </span>
         {/if}
         {#if composerMeta.categoryQuery}
           {#if composerCategoryId}
-            <span class="chip chip-cat" style="--cat: {categoryStore.color(composerCategoryId)}">{categoryStore.name(composerCategoryId)}</span>
+            <span class="cat-label" style="--cat: {categoryStore.color(composerCategoryId)}">{categoryStore.name(composerCategoryId)}</span>
           {:else}
             <span class="chip chip-danger" title={t("Категория «{q}» не найдена — будет «Другое»", { q: composerMeta.categoryQuery })}>@{composerMeta.categoryQuery} ?</span>
           {/if}
@@ -1831,20 +1837,20 @@
           <span class="chip chip-tag">#{tag}</span>
         {/each}
         {#if composerMeta.deadline}
-          <span class="chip"><Icon name="flag" size={11} /> {composerMeta.deadline.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span>
+          <span class="chip"><Icon name="flag" size={11} /> {composerMeta.deadline.toLocaleString(localeTag(i18n.lang), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span>
         {/if}
       </div>
     {/if}
   {/if}
 
   {#if searchQuery.trim()}
-    <div class="section-title">{t("Результаты поиска")}</div>
+    <div class="group-head">{t("Результаты поиска")}</div>
     {#if isSearching}
       <div class="empty">{t("Поиск…")}</div>
     {:else if searchResults.length === 0}
       <div class="empty">{t("Ничего не найдено")}</div>
     {:else}
-      <ul class="task-list card">
+      <ul class="task-list">
         {#each searchResults as task (task.id)}
           {@render taskRow(task)}
         {/each}
@@ -1852,37 +1858,38 @@
     {/if}
   {:else}
     {#if taskStore.activeTasks.length === 0}
-      <div class="empty card">
-        {t("Нет активных задач.")}<br />
-        <span class="muted">{t("Создайте первую: «+ Новая» или Ctrl+Shift+N")}</span>
+      <div class="empty empty-first">
+        <strong>{t("Нет активных задач")}</strong>
+        <span>{t("Создайте первую здесь или из любого окна:")} <kbd>Ctrl Shift N</kbd></span>
+        <button onclick={() => { boardCreateStatus = "Todo"; showCreateModal = true; }}>{t("Создать задачу")}</button>
       </div>
     {:else if filteredActive.length === 0}
-      <div class="empty card">{activeSmartListId ? t("В этом списке нет задач") : t("В этом проекте нет активных задач")}</div>
+      <div class="empty">{activeSmartListId ? t("В этом списке нет задач") : t("В этом проекте нет активных задач")}</div>
     {:else if grouped}
       {#each grouped as group (group.id)}
-        <div class="section-title project-head">
+        <div class="group-head project-head">
           <span>{group.name}</span>
           {#if group.total > 0}
-            <span class="muted">{group.done}/{group.total}</span>
+            <span class="group-note">{t("{done} из {total}", { done: group.done, total: group.total })}</span>
           {/if}
           {#if group.project}
             {@const goal = goalText(group.project)}
             {#if goal}
-              <span class="goal-chip" class:met={goalMet(group.project)}
+              <span class="group-note goal-chip" class:met={goalMet(group.project)}
                 title={group.project.goal_period === "month" ? t("Цель месяца") : t("Цель недели")}>
                 {goal}
               </span>
             {/if}
           {/if}
         </div>
-        <ul class="task-list card" style="margin-bottom:12px;">
+        <ul class="task-list">
           {#each group.tasks as task (task.id)}
             {@render taskRow(task)}
           {/each}
         </ul>
       {/each}
     {:else}
-      <ul class="task-list card">
+      <ul class="task-list">
         {#each filteredActive as task (task.id)}
           {@render taskRow(task)}
         {/each}
@@ -1891,68 +1898,74 @@
   {/if}
 
   {:else if listSubView === "history"}
-    <div class="empty-hint">
-      {t("✓ Выполненные задачи. Повторяющиеся не попадают сюда — они остаются активными.")}
-    </div>
+    <p class="view-hint">{t("Повторяющиеся задачи сюда не попадают, они остаются активными")}</p>
     {#if taskStore.historyTasks.length === 0}
-      <div class="empty card">{t("История пуста")}</div>
+      <div class="empty">{t("История пуста")}</div>
     {:else}
-      <ul class="task-list card history">
-        {#each taskStore.historyTasks as task (task.id)}
-          <li class="task-row">
-            <span class="task-check done history-icon">✓</span>
-            <div
-              class="task-main"
-              onclick={() => historyDetailTask = task}
-              onkeydown={(e) => { if (e.key === "Enter") historyDetailTask = task; }}
-              role="button"
-              tabindex="0"
-            >
-              <div class="task-title done-title">{task.title}</div>
-              {#if task.description}
-                <div class="task-desc">{task.description}</div>
-              {/if}
-            </div>
-            <div class="task-meta">
-              {#if task.subtasks.length > 0}
-                <span class="chip">{doneCount(task)}/{task.subtasks.length}</span>
-              {/if}
-              <span class="chip">{statusStore.name(task.status)}</span>
-            </div>
-            <div class="task-actions">
-              <button class="btn-icon btn-danger" title={t("Удалить")} onclick={() => taskStore.remove(task.id)}>✕</button>
-            </div>
-          </li>
-        {/each}
-      </ul>
+      {#each historyGroups as group (group.key)}
+        <div class="group-head">{group.heading}</div>
+        <ul class="task-list history">
+          {#each group.items as task (task.id)}
+            <li class="task-row">
+              <span class="task-check done"><Icon name="check" size={12} /></span>
+              <div
+                class="task-main"
+                onclick={() => historyDetailTask = task}
+                onkeydown={(e) => { if (e.key === "Enter") historyDetailTask = task; }}
+                role="button"
+                tabindex="0"
+              >
+                <div class="task-title">{task.title}</div>
+                {#if task.description}
+                  <div class="task-desc">{task.description}</div>
+                {/if}
+              </div>
+              <div class="task-actions">
+                <button class="btn-icon btn-danger" title={t("Удалить")} aria-label={t("Удалить")} onclick={() => taskStore.remove(task.id)}><Icon name="trash" size={14} /></button>
+              </div>
+              <div class="task-meta">
+                {#if task.subtasks.length > 0}
+                  <span class="meta-count">{doneCount(task)}/{task.subtasks.length}</span>
+                {/if}
+                <!-- Everything here is finished; a status is worth the space only
+                     when it says something else. -->
+                {#if task.status !== "Done"}
+                  <span class="meta-count">{statusStore.name(task.status)}</span>
+                {/if}
+                <span class="cat-label" style="--cat: {categoryStore.color(task.category)}"><span class="cat-name">{categoryStore.name(task.category)}</span></span>
+                <span class="due">{task.completed_at ? hhmm(new Date(task.completed_at)) : ""}</span>
+              </div>
+            </li>
+          {/each}
+        </ul>
+      {/each}
     {/if}
 
   {:else}
-    <div class="empty-hint trash-hint">
-      {t("🗑 Удалённые задачи. Восстановить можно в любой момент, пока не нажато «Удалить навсегда».")}
-    </div>
+    <p class="view-hint">{t("Задачу можно восстановить в любой момент, пока она не удалена навсегда")}</p>
     {#if taskStore.deletedTasks.length === 0}
-      <div class="empty card">{t("Корзина пуста")}</div>
+      <div class="empty">{t("Корзина пуста")}</div>
     {:else}
-      <ul class="task-list card trash">
+      <ul class="task-list trash">
         {#each taskStore.deletedTasks as task (task.id)}
           <li class="task-row">
-            <span class="task-check trash-icon">🗑</span>
             <div class="task-main">
-              <div class="task-title done-title">{task.title}</div>
+              <div class="task-title">{task.title}</div>
               {#if task.description}
                 <div class="task-desc">{task.description}</div>
               {/if}
             </div>
             <div class="task-meta">
               {#if task.subtasks.length > 0}
-                <span class="chip">{doneCount(task)}/{task.subtasks.length}</span>
+                <span class="meta-count">{doneCount(task)}/{task.subtasks.length}</span>
+              {/if}
+              <span class="cat-label" style="--cat: {categoryStore.color(task.category)}"><span class="cat-name">{categoryStore.name(task.category)}</span></span>
+              {#if task.deleted_at}
+                <span class="due" title={t("Удалена")}>{new Date(task.deleted_at).toLocaleDateString(localeTag(i18n.lang), { day: "numeric", month: "short" })}</span>
               {/if}
             </div>
-            <div class="task-actions">
-              <button class="btn-sm" title={t("Восстановить")} onclick={() => taskStore.restore(task.id)}>{t("Восстановить")}</button>
-              <button class="btn-icon btn-danger" title={t("Удалить навсегда")} onclick={() => taskStore.purge(task.id)}>✕</button>
-            </div>
+            <button class="btn-sm" onclick={() => taskStore.restore(task.id)}>{t("Восстановить")}</button>
+            <button class="btn-icon btn-danger" title={t("Удалить навсегда")} aria-label={t("Удалить навсегда")} onclick={() => taskStore.purge(task.id)}><Icon name="trash" size={14} /></button>
           </li>
         {/each}
       </ul>
@@ -1974,19 +1987,19 @@
      merging them is its own change, not a side effect of this fix. */
   .dialog {
     width: 100%;
-    max-width: 500px;
+    max-width: 680px;
     max-height: 90vh;
     overflow-y: auto;
-    padding: 18px 20px;
+    padding: 24px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 16px;
   }
 
   .dialog-title {
     margin: 0;
-    font-size: 15px;
-    font-weight: 700;
+    font-size: 18px;
+    font-weight: 500;
   }
 
   /* Buttons on the trailing edge, pushed down off the content above. */
@@ -2045,11 +2058,25 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-bottom: 14px;
+    margin-bottom: 16px;
     flex-wrap: wrap;
   }
 
-  .count { font-size: 12px; }
+  .page-title { font-size: 24px; margin-right: 8px; }
+
+  /* The second line of the header: where you are on the left, how it is drawn on
+     the right. A full-width child rather than a sibling of .page-head, so both
+     lines share the header's width in either mode. */
+  .head-tabs {
+    flex: 1 0 100%;
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .count { font-size: 13px; }
 
   /* .alert sets the background, colour and padding globally (app.css); only the
      layout for the close button is here. */
@@ -2066,20 +2093,29 @@
      while the search field sits there at full width. */
   .head-search { flex: 1 1 120px; min-width: 0; max-width: 200px; }
 
-  .active-toggle {
-    background: var(--bg-hover);
-    font-weight: 600;
-  }
 
   .project-filter {
     max-width: 160px;
   }
 
-  .project-head {
+  .group-head {
     display: flex;
     align-items: baseline;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin: 24px 0 8px;
+    font-size: 15px;
+    font-weight: 500;
   }
+
+  .group-note {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--text-secondary);
+  }
+
+
 
   .proj-row {
     display: flex;
@@ -2124,19 +2160,13 @@
   }
 
   .goal-chip {
-    font-size: 11px;
-    padding: 2px 8px;
-    border-radius: 10px;
-    background: var(--bg-hover);
+    font-family: var(--font-mono);
+    font-size: 12px;
     color: var(--text-secondary);
     white-space: nowrap;
   }
 
-  .goal-chip.met {
-    background: color-mix(in srgb, var(--success) 15%, transparent);
-    color: var(--success);
-    font-weight: 600;
-  }
+  .goal-chip.met { color: var(--success); }
 
   .goal-history {
     width: 100%;
@@ -2156,21 +2186,18 @@
   .day-plan {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     flex-wrap: wrap;
-    padding: 8px 12px;
-    margin-bottom: 12px;
+    margin-bottom: 8px;
   }
 
   .task-row.dragging { opacity: 0.5; }
   .task-row.drop-target { box-shadow: inset 0 2px 0 var(--accent); }
   .task-row.selected {
     background: color-mix(in srgb, var(--accent) 10%, transparent);
-    box-shadow: inset 3px 0 0 var(--accent);
   }
 
-  /* An outline rather than a fill or a left bar: multi-select already uses both, and
-     a row can be selected and under the cursor at the same time. */
+  /* An outline rather than a fill: multi-select already uses the fill, and a row can be selected and under the cursor at the same time. */
   .task-row.kb-focused {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
@@ -2185,22 +2212,38 @@
     margin-bottom: 12px;
   }
 
-  .bulk-count {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--accent);
-  }
+  .bulk-count { font-weight: 500; }
 
   .composer {
     display: flex;
-    align-items: flex-end;
-    gap: 8px;
-    padding: 8px 12px;
-    margin-bottom: 12px;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 8px 16px;
+    margin-bottom: 16px;
+    min-height: 44px;
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
   }
 
+  .composer:focus-within { border-color: var(--text-secondary); }
+
+  .composer-plus { display: inline-flex; color: var(--text-secondary); }
+
+  .composer-hint {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .composer-hint.typing { display: none; font-family: inherit; }
+  .composer:focus-within .composer-hint.typing { display: inline; }
+  .composer:focus-within .composer-hint.idle { display: none; }
+
   .composer-input {
-    flex: 1;
+    flex: 1 1 200px;
+    min-width: 0;
     border: none;
     outline: none;
     resize: none;
@@ -2219,66 +2262,80 @@
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
-    padding: 0 12px 10px;
-    margin-top: -8px;
-    margin-bottom: 12px;
+    padding: 0 16px;
+    margin: -8px 0 16px;
   }
 
   .what-now {
     display: flex;
     align-items: flex-start;
     gap: 8px;
-    padding: 10px 12px;
-    margin-bottom: 12px;
-    border-left: 3px solid var(--accent);
+    padding: 12px 16px;
+    margin-bottom: 16px;
     font-size: 13px;
   }
 
   .what-now-text { flex: 1; }
 
   .day-plan-label {
-    font-size: 12px;
+    font-size: 13px;
     color: var(--text-secondary);
-    font-weight: 600;
   }
 
   .day-plan-chip {
+    border: none;
+    background: transparent;
+    padding: 4px 8px;
     max-width: 260px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
+  .day-plan-chip:hover { background: var(--bg-hover); }
+
   .day-plan-time {
-    color: var(--accent);
-    font-weight: 600;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-secondary);
+    margin-right: 4px;
   }
 
-  .smart-lists {
+  .filters {
     display: flex;
     align-items: center;
-    gap: 6px;
+    justify-content: space-between;
     flex-wrap: wrap;
-    margin-bottom: 12px;
+    gap: 4px 16px;
+    margin-bottom: 16px;
   }
 
-  /* The category filter row. Sits tighter under the smart lists than they sit
-     under each other, so the two read as related but distinct controls. */
+  .smart-lists,
   .cat-filter {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     flex-wrap: wrap;
-    margin: -4px 0 12px;
   }
 
-  .cat-filter .chip {
-    cursor: pointer;
-  }
-
-  .smart-list-chip {
-    cursor: pointer;
+  .smart-list-chip,
+  .cat-filter-item {
+    padding: 4px 8px;
     border: none;
+    background: transparent;
+    font-size: 13px;
+    line-height: 20px;
+    border-radius: var(--radius);
+    color: var(--text-secondary);
+  }
+
+  .smart-list-chip:hover,
+  .cat-filter-item:hover { color: var(--text-primary); background: transparent; }
+
+  .smart-list-chip.active-toggle,
+  .cat-filter-item.active {
+    background: var(--bg-hover);
+    color: var(--text-primary);
   }
 
   .smart-list-chip.custom {
@@ -2286,7 +2343,6 @@
     align-items: center;
     gap: 4px;
     padding-right: 4px;
-    cursor: default;
   }
 
   .smart-list-name {
@@ -2301,22 +2357,17 @@
   .smart-list-remove {
     border: none;
     background: transparent;
-    padding: 0 2px;
-    font-size: 10px;
+    padding: 2px;
+    display: inline-flex;
     color: var(--text-secondary);
     cursor: pointer;
-    line-height: 1;
   }
 
   .smart-list-remove:hover {
     color: var(--danger);
   }
 
-  .smart-list-add {
-    color: var(--text-secondary);
-    background: transparent;
-    border: 1px dashed var(--border);
-  }
+  .smart-list-add { display: inline-flex; padding: 7px; }
 
   .pair {
     display: flex;
@@ -2364,13 +2415,17 @@
     bottom: 8px;
     left: 50%;
     width: 1px;
-    background: var(--border);
+    background: transparent;
     transform: translateX(-50%);
     transition: background 0.12s, width 0.12s;
   }
 
-  .col-resize:hover::before,
-  .col-resize:focus-visible::before,
+  /* The columns have no box of their own, so a permanent rule between them would
+     be the loudest line on the board. It shows once the pointer is over it. */
+  .board:hover .col-resize::before { background: var(--border); }
+
+  .board .col-resize:hover::before,
+  .board .col-resize:focus-visible::before,
   .board.resizing .col-resize::before {
     background: var(--accent);
     width: 3px;
@@ -2392,9 +2447,9 @@
     flex: 0 0 var(--col-w, 260px);
     display: flex;
     flex-direction: column;
-    background: var(--bg-secondary);
-    border-radius: var(--radius);
-    border: 1px solid var(--border);
+    border-top: 1px solid var(--border);
+    /* Room to drop a card into a column that has none. */
+    min-height: 200px;
     /* Fill the window down to its bottom edge, rather than stopping at a guessed
        height. This was `calc(100vh - 220px)`: 220 stood for everything above the
        board, but the real offset depends on the header wrapping, the filter chips
@@ -2408,24 +2463,37 @@
   }
 
   .column.drop-target {
-    box-shadow: inset 0 0 0 2px var(--accent);
+    background: var(--bg-hover);
+    border-radius: var(--radius);
   }
 
   .column-head {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 8px 10px;
-    border-bottom: 1px solid var(--border);
+    gap: 8px;
+    padding: 12px 4px 8px;
   }
 
   .column-title {
-    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-weight: 500;
     font-size: 13px;
-    color: var(--cat, var(--text-primary));
+  }
+
+  .column-title::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background: var(--cat, var(--text-secondary));
   }
 
   .column-count {
+    font-family: var(--font-mono);
     font-size: 12px;
   }
 
@@ -2436,7 +2504,7 @@
   .column-body {
     flex: 1;
     overflow-y: auto;
-    padding: 8px;
+    padding: 0 0 8px;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -2455,28 +2523,11 @@
     background: var(--bg-card);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    /* 13 = the row's own 10 minus the 3 the edge occupies, so the text keeps the
-       same distance from the card's content edge as before. */
-    padding: 8px 10px 8px 13px;
+    padding: 12px;
     cursor: pointer;
     font: inherit;
     color: inherit;
     position: relative;
-  }
-
-  /* The same priority edge as .task-row, for the same reason: as a dot it sat
-     inside .board-card-title and pushed every title right by its own width plus
-     the flex gap, so titles started at different offsets down a column. On the
-     edge they line up and the colour reads without looking at each card. */
-  .board-card::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 3px;
-    bottom: 3px;
-    width: 3px;
-    border-radius: 0 3px 3px 0;
-    background: var(--prio, var(--prio-low));
   }
 
   .board-card:hover {
@@ -2487,21 +2538,16 @@
     opacity: 0.5;
   }
 
-  /* Same colours as the list's .chip-sub, without its button behaviour: accent
-     while there is work left, green once everything is ticked. */
-  .chip-subs {
-    color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
-    font-weight: 600;
+  .chip-subs,
+  .meta-count {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-secondary);
   }
-  .chip-subs.subs-done {
-    color: var(--success);
-    background: color-mix(in srgb, var(--success) 12%, transparent);
-  }
+  .chip-subs.subs-done { color: var(--success); }
 
   /* Blocked, dimmed the same way as .task-row.blocked and for the same reason:
-     the contents fade, never the card itself, or the priority edge would fade
-     with them. The blocker's name is in the card's title attribute rather than
+     the contents fade, never the card itself, so it keeps its frame. The blocker's name is in the card's title attribute rather than
      spelled out as a line — the list has the row's full width for that, while a
      column is narrow enough that the extra line would make cards jump in height. */
   .board-card.blocked .board-card-title,
@@ -2509,11 +2555,22 @@
 
   .board-card-title {
     display: flex;
-    align-items: center;
-    gap: 6px;
+    align-items: flex-start;
+    gap: 8px;
     font-size: 13px;
     font-weight: 500;
-    margin-bottom: 6px;
+    margin-bottom: 8px;
+  }
+
+  /* A pasted link has no spaces to break at and would run out of the card. */
+  .board-card-text { min-width: 0; overflow-wrap: anywhere; }
+
+  .board-card-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    margin-bottom: 8px;
+    overflow-wrap: anywhere;
   }
 
   .tracking-dot {
@@ -2524,9 +2581,12 @@
 
   .board-card-meta {
     display: flex;
+    align-items: center;
     flex-wrap: wrap;
-    gap: 4px;
+    gap: 4px 8px;
   }
+
+  .board-card-meta .due { margin-left: auto; }
 
   .add-column {
     flex: 0 0 180px;
@@ -2538,11 +2598,6 @@
   }
 
   .ai-error {
-    background: var(--danger);
-    color: white;
-    padding: 6px 10px;
-    border-radius: var(--radius);
-    margin-bottom: 10px;
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -2552,40 +2607,16 @@
     list-style: none;
     margin: 0;
     padding: 0;
-    overflow: hidden;
+    border-top: 1px solid var(--border);
   }
 
   .task-row {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 7px 12px 7px 15px;
+    gap: 12px;
+    padding: 8px 4px;
+    min-height: 44px;
     border-bottom: 1px solid var(--border);
-    position: relative;
-  }
-
-  /* Priority as the row's left edge rather than a dot before the title: the dot
-     sat inside .task-title, so titles started at different offsets and the
-     colour only read from close up. On the edge the titles line up and the
-     colour is scannable down the whole list.
-
-     The composer preview keeps .prio-dot: it names the priority in words next to
-     it, so the dot is a swatch for that label rather than a mark on a task. The
-     board card took the same edge (v0.10.03). */
-  .task-row::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 3px;
-    bottom: 3px;
-    width: 3px;
-    border-radius: 0 3px 3px 0;
-    background: var(--prio, var(--prio-low));
-  }
-
-  .task-list > .task-row:last-child,
-  .task-list > .task-sub-panel:last-child {
-    border-bottom: none;
   }
 
   .task-row:hover {
@@ -2594,30 +2625,28 @@
 
   /* The round completion checkbox */
   .task-check {
-    width: 16px;
-    height: 16px;
+    width: 18px;
+    height: 18px;
     flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     padding: 0;
     border-radius: 50%;
     border: 1.5px solid var(--text-secondary);
     background: transparent;
-    color: transparent;
-    font-size: 10px;
-    line-height: 1;
   }
 
-  .task-check:hover {
+  .task-check:hover:not(:disabled) {
     border-color: var(--success);
     background: color-mix(in srgb, var(--success) 15%, transparent);
-    color: var(--success);
   }
 
-  .task-check.done {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border-color: var(--success);
-    color: var(--success);
+  .task-check.done,
+  .task-check.done:hover {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--on-accent);
     cursor: default;
   }
 
@@ -2627,16 +2656,33 @@
     cursor: pointer;
   }
 
+  .task-line {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+
   .task-title {
     font-size: 13px;
     font-weight: 500;
-    display: flex;
-    align-items: center;
-    gap: 6px;
+    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
+
+  /* Tags give way first: the title is what the row is for. */
+  .task-tags {
+    flex: 0 9999 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .task-tag { font-size: 12px; color: var(--text-secondary); }
+  .task-tags .task-tag + .task-tag { margin-left: 8px; }
 
   /* The rename field stands where the title was and keeps its type, so the row
      does not jump when the editor opens. Only the frame says it is editable:
@@ -2652,24 +2698,10 @@
     margin: -2px 0;
   }
 
-  .done-title {
-    color: var(--text-secondary);
-    text-decoration: line-through;
-    font-weight: 400;
-  }
 
-  .prio-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    flex-shrink: 0;
-    background: var(--prio, var(--prio-low));
-  }
 
   /* A blocked task is dimmed but readable: it stays in the list so it is not
-     forgotten. Only the row's contents are dimmed, not the row itself — an
-     opacity on .task-row would also mute the coloured priority edge on the
-     left, which is what makes the list scannable. */
+     forgotten. Only the contents are dimmed; the priority bars keep their weight. */
   .task-row.blocked .task-main,
   .task-row.blocked .task-meta { opacity: .55; }
   .task-row.blocked .task-check { cursor: not-allowed; }
@@ -2703,45 +2735,59 @@
   .task-meta {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 12px;
     flex-shrink: 0;
   }
 
+  /* Fixed widths, so categories and dates each stand in a column of their own. */
+  .task-meta .cat-label { width: 112px; }
+  .cat-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .due {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+  .task-meta .due { min-width: 100px; text-align: right; }
+  .due.overdue { color: var(--time); }
+
   .chip-sub {
-    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 4px;
     border: none;
-    font-family: inherit;
+    background: transparent;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-secondary);
   }
-  .chip-sub:hover { background: var(--bg-hover); }
+  .chip-sub:hover { background: transparent; color: var(--text-primary); }
+  .chip-sub.subs-done { color: var(--success); }
+  .chevron { display: inline-flex; transition: transform 0.12s; }
+  .chip-sub.open .chevron { transform: rotate(90deg); }
 
-  /* A task WITH subtasks looks different from an empty "+": an accent chip with
-     a mini progress bar, turning green once they are all done. */
-  .chip-sub.has-subs {
-    color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
-    font-weight: 600;
-  }
-  .chip-sub.has-subs:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
-  .chip-sub.subs-done {
-    color: var(--success);
-    background: color-mix(in srgb, var(--success) 12%, transparent);
-  }
-  .chip-sub.subs-done:hover { background: color-mix(in srgb, var(--success) 20%, transparent); }
+  /* "Add a subtask" on a task that has none: there when the row is being looked
+     at, not repeated down the whole list. */
+  .chip-sub:not(.has-subs):not(.open) { opacity: 0; }
+  .task-row:hover .chip-sub,
+  .task-row:focus-within .chip-sub,
+  .task-row.kb-focused .chip-sub { opacity: 1; }
 
-  .sub-track {
-    width: 26px;
-    height: 4px;
-    border-radius: 2px;
-    background: color-mix(in srgb, currentColor 25%, transparent);
-    overflow: hidden;
-  }
-  .sub-fill {
-    display: block;
-    height: 100%;
-    background: currentColor;
+  /* Narrow window: the category keeps its colour and gives its name to the title. */
+  @media (max-width: 860px) {
+    .task-meta .cat-label { width: 88px; }
+    .task-meta .due { min-width: 88px; }
+    .composer-hint.idle { display: none; }
+
+    /* The search gets a line of its own, so the main button stays on the first. */
+    .count { display: none; }
+    .head-search { order: 1; flex-basis: 100%; max-width: none; }
+    .head-tabs { order: 2; }
   }
 
-  /* Only History and the Trash still use .task-actions, and there it is a single
+  /* Only History still uses .task-actions, and there it is a single
      button per row. The active list moved its six actions into the row's context
      menu (v0.9.98) — hover-only made them undiscoverable and unreachable from the
      keyboard, which a one-button row does not suffer from nearly as much. */
@@ -2753,6 +2799,7 @@
     transition: opacity 0.12s;
   }
 
+  .task-row:focus-within .task-actions,
   .task-row:hover .task-actions {
     opacity: 1;
   }
@@ -2760,20 +2807,24 @@
   /* The subtasks panel / AI preview below the row */
   .task-sub-panel {
     list-style: none;
-    padding: 6px 12px 8px 38px;
-    background: var(--bg-secondary);
+    padding: 8px 4px 12px 59px;
     border-bottom: 1px solid var(--border);
     display: flex;
     flex-direction: column;
     gap: 3px;
   }
 
-  .sub-preview-head {
+  .sub-preview {
     display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 4px;
+    flex-direction: column;
+    gap: 8px;
+    max-width: 560px;
+    padding: 12px 16px;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius);
   }
+
+  .sub-preview-actions { display: flex; gap: 8px; }
 
   .sub-line {
     display: flex;
@@ -2786,39 +2837,24 @@
      items and the field styling live there now. .sub-line remains — it is used
      by the AI suggestion rows above. */
 
-  /* No priority edge in History or the Trash. Those rows never set --prio, so
-     the edge would fall back to --prio-low and paint every finished or deleted
-     task a grey stripe that means "low priority" — a signal about a task no
-     longer being worked on. */
-  .history .task-row::before,
-  .trash .task-row::before {
-    display: none;
-  }
+  .history .task-title { color: var(--text-secondary); font-weight: 400; }
 
-  .history .task-row {
-    opacity: 0.75;
-    padding-left: 12px;
-  }
-
-  /* The Trash uses the same muted row as History but with an explicit red accent
-     on the icon, so "completed" and "deleted" are not confused visually (both
-     used to share the same green .task-check.done). */
-  .trash .task-row {
-    opacity: 0.75;
-    padding-left: 12px;
-  }
-
-  .trash-icon {
-    border-color: var(--danger) !important;
-    color: var(--danger) !important;
-  }
-
-  .empty-hint {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12px;
+  .view-hint {
+    margin: 0 0 16px;
     color: var(--text-secondary);
-    margin-bottom: 10px;
+  }
+
+  .empty-first {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 96px 16px;
+  }
+
+  .empty-first strong {
+    font-size: 18px;
+    font-weight: 500;
+    color: var(--text-primary);
   }
 </style>

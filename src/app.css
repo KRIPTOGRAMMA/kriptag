@@ -229,29 +229,25 @@ input:focus, select:focus, textarea:focus {
     background: var(--bg-secondary);
 }
 
-/* Category chip: the slot colour plus a light backing of the same hue */
-.chip-cat { color: var(--cat, var(--text-secondary)); background: color-mix(in srgb, var(--cat, #888) 12%, transparent); }
-
-/* Two weights of the same chip (v0.9.99). Loudness means "this is applied right
-   now": the category filter paints its selected chip solid, while the chips on
-   task rows — where four can sit side by side — step back to an outline.
-   --on-cat is computed per chip by onAccentText(), never hardcoded: categories
-   are user-editable DB rows, so the fill can be any hex, and white text is
-   unreadable on a light one. */
-.chip-cat--solid { color: var(--on-cat, #fff); background: var(--cat, #888); font-weight: 500; }
-.chip-cat--edge {
-    color: var(--cat, var(--text-secondary));
-    background: transparent;
-    border: 1px solid color-mix(in srgb, var(--cat, #888) 45%, transparent);
-    /* The border must not add to the chip's height, or an outlined chip would sit
-       2px taller than a filled one in the same row. */
-    padding: 0 7px;
+/* A category: its colour as a dot, its name as quiet text. The colour used to paint
+   the text and an outline as well, and four of those side by side on a row were
+   louder than the task's own title. */
+.cat-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--text-secondary);
 }
-.chip-cat.cat-work   { --cat: var(--cat-work); }
-.chip-cat.cat-study  { --cat: var(--cat-study); }
-.chip-cat.cat-home   { --cat: var(--cat-home); }
-.chip-cat.cat-health { --cat: var(--cat-health); }
-.chip-cat.cat-other  { --cat: var(--cat-other); }
+.cat-label::before {
+    content: "";
+    width: 8px;
+    height: 8px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background: var(--cat, var(--text-secondary));
+}
 
 .chip-tag { color: #0369a1; background: color-mix(in srgb, #0ea5e9 12%, transparent); }
 .dark .chip-tag { color: #7dd3fc; }
