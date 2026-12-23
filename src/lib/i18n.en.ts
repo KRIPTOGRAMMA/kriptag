@@ -160,11 +160,7 @@ export const EN: Record<string, string> = {
 
   // --- Quick capture ---
   "Задача": "Task",
-  "Название задачи...": "Task title...",
-  "Заголовок заметки...": "Note title...",
   "Создать": "Create",
-  "Текст из буфера обмена — можно поправить перед сохранением":
-    "Text from the clipboard — you can edit it before saving",
 
   // --- Tasks: header, filters, bulk actions ---
   "Фильтр по проекту": "Filter by project",
@@ -336,14 +332,7 @@ export const EN: Record<string, string> = {
   "Удалить шаблон": "Delete template",
 
   // --- Quick capture ---
-  "Заголовок...": "Title...",
-  "Описание... (Shift+Enter — подзадача)": "Description... (Shift+Enter for a subtask)",
-  "Текст заметки... (Ctrl+Enter — сохранить)": "Note text... (Ctrl+Enter to save)",
-  "Текст... (Ctrl+Enter — сохранить)": "Text... (Ctrl+Enter to save)",
   "Сохранено": "Saved",
-  "⚡ Слот пуст": "⚡ Slot is empty",
-  "Закрепите задачу или заметку кнопкой-молнией в списке — этот хоткей будет открывать её сразу на правку.":
-    "Pin a task or note with the lightning button in the list — this hotkey will open it straight for editing.",
   "закрыть": "close",
 
   // --- Note editor ---
@@ -923,4 +912,16 @@ export const EN: Record<string, string> = {
   "Markdown, вики-ссылки и граф": "Markdown, wiki links and the graph",
   "режимы Focus (без уведомлений) и Study (помодоро)": "Focus (no notifications) and Study (pomodoro) modes",
   "Остальное собрано в справке, в настройках": "The rest is in Help, inside settings",
+
+  // Quick window, after the redesign
+  "Слот": "Slot",
+  "Текст заметки": "Note text",
+  "Сохранить задачу": "Save task",
+  "Сохранить заметку": "Save note",
+  "Слот пуст": "The slot is empty",
+  "Закрепите задачу или заметку кнопкой-молнией, и она будет открываться здесь сразу на правку": "Pin a task or a note with the lightning button and it will open here, ready to edit",
+  "Описание, Shift Enter добавит подзадачу": "Description, Shift Enter adds a subtask",
+  "Текст из буфера обмена, его можно поправить": "Text from the clipboard, you can edit it",
+  "Заголовок заметки": "Note title",
+  "Текст заметки, Ctrl Enter создаст её": "Note text, Ctrl Enter creates it",
 };

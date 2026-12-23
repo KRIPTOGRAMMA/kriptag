@@ -1019,8 +1019,10 @@ test("быстрое окно: из каждого режима есть вых�
   await seedDb(page, { tasks: [], notes: [], projects: [] });
   await withMock(page);
   await page.goto("/quick-window.html");
-  // Создание задачи и заметки — одна и та же разметка с вкладками.
-  await expect(page.getByRole("button", { name: "Отмена" })).toBeVisible();
+  for (const tab of ["Задача", "Заметка", "Слот"]) {
+    await page.getByRole("tab", { name: tab }).click();
+    await expect(page.getByRole("button", { name: "Закрыть" }), tab).toBeVisible();
+  }
 });
 
 // У закреплённого слота своя разметка, у ПУСТОГО слота — третья, и до v0.10.48
@@ -1032,6 +1034,32 @@ test("быстрое окно: выход мышью есть и в пустом
 
   await expect(page.locator(".pin-empty-title")).toBeVisible();
   await expect(page.getByRole("button", { name: "Закрыть" })).toBeVisible();
+});
+
+// Окно создаётся скрытым вместе с приложением и живёт столько же. Язык оно не читало
+// вовсе, а тему брало один раз, поэтому смена в Настройках до него не доходила.
+test("быстрое окно: язык из настроек, и смена подхватывается при следующем открытии", async ({ page }) => {
+  await seedDb(page, { tasks: [], notes: [], projects: [], settings: { onboarding_complete: true, language: "en", theme_mode: "light" } });
+  await withMock(page);
+  await page.goto("/quick-window.html");
+  await expect(page.locator("html")).not.toHaveClass(/dark/);
+
+  for (const tab of ["Task", "Note", "Slot"]) {
+    await page.getByRole("tab", { name: tab }).click();
+    // Имена категорий пользователя могут быть любыми, поэтому только сама разметка.
+    const shown = await page.locator(".container").evaluate(el =>
+      (el as HTMLElement).innerText + [...el.querySelectorAll("input, textarea")].map(f => (f as HTMLInputElement).placeholder).join());
+    expect(shown, tab).not.toMatch(/[а-яА-ЯёЁ]/);
+  }
+
+  await page.evaluate(async () => {
+    const w = window as any;
+    const s = await w.__TAURI_INTERNALS__.invoke("get_settings");
+    await w.__TAURI_INTERNALS__.invoke("save_settings", { settings: { ...s, language: "ru", theme_mode: "dark" } });
+    w.__mockEmit("quick-mode", "task");
+  });
+  await expect(page.getByRole("tab", { name: "Задача" })).toBeVisible();
+  await expect(page.locator("html")).toHaveClass(/dark/);
 });
 
 // Подсказка Ctrl-Tab и кнопка сворачивания делят один угол. Пока кнопка была
@@ -6125,19 +6153,9 @@ test("быстрый слот: поля без рамок и футер, как 
   expect(title.top, "заголовок слота должен быть без рамки, как .lead-input").toBe("0px");
   expect(title.size, "и крупнее основного текста").toBeGreaterThanOrEqual(16);
 
-  // Текст без коробки, но с акцентной полосой слева: она отличает «правлю
-  // существующее» от чистого листа создания, поэтому проверяется отдельно.
-  const text = await page.locator(".pin-text").evaluate(el => {
-    const cs = getComputedStyle(el);
-    return { top: cs.borderTopWidth, left: parseFloat(cs.borderLeftWidth) };
-  });
-  expect(text.top, "у текста слота не должно быть рамки сверху").toBe("0px");
-  expect(text.left, "акцентная полоса слева остаётся").toBeGreaterThan(0);
-
-  // Кнопки на плашке, а не прямо на фоне.
+  const text = await page.locator(".pin-text").evaluate(el => getComputedStyle(el).borderTopWidth);
+  expect(text, "у текста слота не должно быть рамки").toBe("0px");
   await expect(page.locator(".footer")).toBeVisible();
-  const footerBg = await page.locator(".footer").evaluate(el => getComputedStyle(el).backgroundColor);
-  expect(footerBg, "футер должен иметь свой фон").not.toBe("rgba(0, 0, 0, 0)");
 });
 
 // Окно быстрого ввода — фиксированные 340px. Всё, что не забирает остаток
@@ -6194,11 +6212,10 @@ test("быстрый слот: открывает закреплённую за�
   await page.goto("/quick-window.html");
 
   // видно, что правится именно задача, а не создаётся новая
-  await expect(page.locator(".pin-badge")).toHaveText("⚡ Задача");
+  await expect(page.getByRole("button", { name: "Сохранить задачу" })).toBeVisible();
   await expect(page.locator(".pin-title")).toHaveValue("Дописать главу");
   await expect(page.locator(".pin-text")).toHaveValue("план на вечер");
-  // вкладок «Задача/Заметка» здесь нет — это не форма создания
-  await expect(page.locator(".seg")).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "Слот" })).toHaveAttribute("aria-selected", "true");
 
   await page.locator(".pin-text").fill("план на вечер\n+ сверить цитаты");
   await page.getByRole("button", { name: "Сохранить" }).click();
@@ -6207,6 +6224,51 @@ test("быстрый слот: открывает закреплённую за�
   const desc = await page.evaluate(() =>
     JSON.parse(localStorage.getItem("__mock_db")!).tasks[0].description);
   expect(desc).toBe("план на вечер\n+ сверить цитаты");
+});
+
+// Слот стал третьей вкладкой. Раньше вкладок в нём не было, чтобы не бросить
+// несохранённую правку: теперь уход из слота её сохраняет, а если сохранить нельзя,
+// слот остаётся на экране.
+test("быстрый слот: Ctrl+Tab ходит по трём вкладкам и не теряет правку слота", async ({ page }) => {
+  await seedDb(page, {
+    tasks: [], projects: [],
+    notes: [{
+      id: "n1", title: "Черновик", content: "начало", tags: [], pinned: false,
+      created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    }],
+    quickMode: "task", pinnedKind: "note", pinnedId: "n1",
+  });
+  await withMock(page);
+  await page.goto("/quick-window.html");
+  const content = () => page.evaluate(() => JSON.parse(localStorage.getItem("__mock_db")!).notes[0].content);
+  const active = page.locator('[role="tab"][aria-selected="true"]');
+
+  await expect(active).toHaveText("Задача");
+  await page.keyboard.press("Control+Tab");
+  await expect(active).toHaveText("Заметка");
+  await page.keyboard.press("Control+Tab");
+  await expect(active).toHaveText("Слот");
+
+  await page.locator(".pin-text").fill("начало и конец");
+  await page.keyboard.press("Control+Tab");
+  await expect(active).toHaveText("Задача");
+  expect(await content()).toBe("начало и конец");
+
+  // Без заголовка сохранить нельзя: вкладка не меняется, причина на экране.
+  await page.keyboard.press("Control+Shift+Tab");
+  await expect(active).toHaveText("Слот");
+  await page.locator(".pin-title").fill("");
+  await page.keyboard.press("Control+Tab");
+  await expect(page.locator(".error")).toBeVisible();
+  await expect(active).toHaveText("Слот");
+
+  // Escape по-прежнему отбрасывает несохранённый текст.
+  await page.locator(".pin-title").fill("Черновик");
+  await page.locator(".pin-text").fill("передумал");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+Tab");
+  await expect(active).toHaveText("Задача");
+  expect(await content()).toBe("начало и конец");
 });
 
 // Пустой слот — штатное состояние (ещё ничего не закрепляли), а не ошибка:
@@ -6397,7 +6459,7 @@ test("быстрый слот: у закреплённой заметки чек
   await withMock(page);
   await page.goto("/quick-window.html");
 
-  await expect(page.locator(".pin-badge")).toHaveText("⚡ Заметка");
+  await expect(page.getByRole("button", { name: "Сохранить заметку" })).toBeVisible();
   await expect(page.locator(".subs")).toHaveCount(0);
   await expect(page.locator(".checklist-editor")).toHaveCount(0);
 });

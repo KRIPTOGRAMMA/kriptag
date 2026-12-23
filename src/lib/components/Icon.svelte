@@ -23,6 +23,9 @@
     chevron:  "M9 6l6 6-6 6",
     more:     "M5 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z M12 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z M19 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2Z",
     note:     "M6 3h8l5 5v13H6Z M14 3v5h5 M9 13h6 M9 17h4",
+    // An arrow against an edge: the quick window folds to the side and back.
+    dock:     "M4 12h11 M11 8l4 4-4 4 M20 5v14",
+    undock:   "M15 12H4 M8 8l-4 4 4 4 M20 5v14",
     undo:     "M9 14 4 9l5-5 M4 9h10.5a5.5 5.5 0 0 1 0 11H11",
     search:   "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Z M20 20l-4-4",
     trash:    "M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 11v5 M14 11v5",

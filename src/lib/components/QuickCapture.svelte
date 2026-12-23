@@ -14,7 +14,7 @@
   import { voice } from "../voice.svelte";
   import { applyCachedTheme, applyTheme } from "../theme";
   import type { PinnedItem, Subtask } from "../types";
-  import { t } from "../i18n.svelte";
+  import { t, i18n } from "../i18n.svelte";
   import "../../app.css";
 
   // "pinned" is a full third mode, unlike "clipboard": that one folded into "note"
@@ -33,6 +33,7 @@
   let pinnedTextEl: HTMLTextAreaElement | undefined = $state();
   let noteContentEl: HTMLTextAreaElement | undefined = $state();
   let descriptionEl: HTMLTextAreaElement | undefined = $state();
+  let slotBodyEl: HTMLElement | undefined = $state();
   let saved = $state(false);
   // The pinned task's checklist. Unlike TaskModal, where edits accumulate and leave
   // as a diff on "Save", here every click goes to the DB at once: the slot is opened
@@ -90,6 +91,8 @@
   // clipboard (or one holding an image or a file) is not an error: an ordinary empty
   // note opens, as with Ctrl+Shift+M.
   async function applyMode(m: string) {
+    // A hotkey pressed while the slot is open must not throw its edit away.
+    if (!(await settleSlot())) return;
     if (m === "pinned") {
       mode = "pinned";
       fromClipboard = false;
@@ -101,6 +104,10 @@
       pinnedText = pinned?.text ?? "";
       subs = pinned?.subtasks ?? [];
       subsText = formatChecklist(subs.map((s) => ({ title: s.title, done: s.done })));
+      // The caret goes to the end of the text, and focusing drags the scroll along
+      // with it. A long note has to open at its beginning.
+      await tick();
+      requestAnimationFrame(() => slotBodyEl?.scrollTo(0, 0));
       return;
     }
     if (m !== "clipboard") {
@@ -120,16 +127,57 @@
     fromClipboard = true;
   }
 
+  const slotDirty = $derived(
+    !!pinned && (pinnedTitle.trim() !== pinned.title || pinnedText !== pinned.text));
+
+  // Called before the slot gives way to anything else. The edit is saved rather
+  // than kept as a draft: creating a task from the next tab closes the window, and a
+  // draft would vanish with it. False means it could not be saved and the slot has
+  // to stay on screen, with the error in it.
+  async function settleSlot(): Promise<boolean> {
+    if (mode !== "pinned" || !pinned) return true;
+    await flushSubs();
+    if (slotDirty) await savePinned();
+    return !slotDirty;
+  }
+
+  const MODES: Mode[] = ["task", "note", "pinned"];
+  async function switchTo(m: Mode) {
+    if (m === mode) return;
+    if (m === "pinned") { await applyMode(m); return; }
+    if (!(await settleSlot())) return;
+    errorMsg = null;
+    mode = m;
+  }
+
+  // Which way the collapse arrow points: towards the edge the window folds to.
+  let dockLeft = $state(false);
+
+  // The authoritative theme and language. Read on every opening, not once: the
+  // window is created hidden together with the app and lives as long as it does, so
+  // what was read then goes stale with the first change in Settings. On failure the
+  // cached paint stands — a stale theme beats a wrong one.
+  async function loadSettings() {
+    try {
+      const s = await api.getSettings();
+      i18n.init(s.language);
+      applyTheme(s.theme_mode, s);
+      dockLeft = s.quick_dock_edge === "left";
+    } catch { /* see above */ }
+  }
+
   onMount(() => {
     // The initial mode comes from managed state (covering the case where the window
     // was already mounted before the event was emitted).
     api.getQuickMode().then(applyMode).catch(() => {});
-    // The authoritative theme. On failure the cached paint above stands rather
-    // than being reset to a default — a stale theme beats a wrong one.
-    api.getSettings().then((s) => applyTheme(s.theme_mode, s)).catch(() => {});
+    void loadSettings();
     categoryStore.load();
     // A live mode change while the window is open.
-    const un = listen<string>("quick-mode", (e) => { applyMode(e.payload); });
+    const un = listen<string>("quick-mode", (e) => {
+      void loadSettings();
+      void categoryStore.load();
+      void applyMode(e.payload);
+    });
     // The backend changes the collapsed state on its own: showing the window
     // always expands it, so a window left as a tab opens full on the next
     // hotkey. Without this the icon would still say "expand" over a full window.
@@ -227,6 +275,7 @@
         await api.updateNote(pinned.id, { title, content: pinnedText });
         await emit("note-updated");
       }
+      pinned = { ...pinned, title, text: pinnedText };
       saved = true;
     } catch (e) {
       errorMsg = typeof e === "string" ? e : (e as Error)?.message ?? t("Не удалось сохранить");
@@ -301,6 +350,10 @@
     // normal way to close the slot here, and what was typed must not be lost to it.
     await flushSubs();
     await getCurrentWindow().hide();
+    // Escape discards an unsaved title or text. Put back here, or the next hotkey
+    // would take the leftover for an edit to save.
+    pinnedTitle = pinned?.title ?? "";
+    pinnedText = pinned?.text ?? "";
     reset();
   }
 
@@ -364,12 +417,10 @@
       void dictate();
       return;
     }
-    // Ctrl+Tab switches the creation tabs. In pinned-editing mode there are no tabs —
-    // moving away into a creation form would mean abandoning an unsaved edit, so that
-    // mode ignores the switch.
+    // Ctrl+Tab goes round the three tabs, with Shift backwards.
     if (e.ctrlKey && e.key === "Tab") {
       e.preventDefault();
-      if (mode !== "pinned") mode = mode === "task" ? "note" : "task";
+      void switchTo(MODES[(MODES.indexOf(mode) + (e.shiftKey ? 2 : 1)) % 3]);
       return;
     }
     if (e.key === "Escape") { cancel(); return; }
@@ -460,107 +511,91 @@
 
 <svelte:window onkeydown={onKeydown} />
 
+{#snippet closeBtn(full: boolean)}
+  <!-- The way out for the mouse: there is no title bar to close the window with. -->
+  <button class="btn-ghost close-btn" onclick={cancel} title={t("Закрыть")} aria-label={t("Закрыть")}>
+    <kbd>Esc</kbd>{#if full}<span>{t("закрыть")}</span>{/if}
+  </button>
+{/snippet}
+
 {#if collapsed}
   <!-- Collapsed: the window is a 28px tab, far too narrow for the form or for
        the buttons above. The whole surface is the control — clicking anywhere on
        it expands the window back. -->
-  <button class="quick-tab" title={t("Развернуть из язычка")} onclick={toggleTab}>
-    <Icon name="expand" />
+  <button class="quick-tab" class:left={dockLeft} title={t("Развернуть из язычка")} aria-label={t("Развернуть из язычка")} onclick={toggleTab}>
+    <Icon name="undock" size={16} />
   </button>
 {:else}
-{#snippet collapseBtn()}
-  <!-- Collapses the window to a tab at its docked edge. Only shown while that
-       looks possible: with no edge configured, or on a platform that ignores the
-       resize, the first attempt reports failure and the control goes away rather
-       than sitting there doing nothing. -->
-  {#if tabPossible}
-    <button class="quick-tab-btn btn-icon" title={collapsed ? t("Развернуть из язычка") : t("Свернуть к краю")} onclick={toggleTab}>
-      <Icon name={collapsed ? "expand" : "collapse"} />
-    </button>
-  {/if}
-{/snippet}
-
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="container" onmousedown={startDrag}>
-  <!-- No ✕ in the corner. It was added in v0.10.32, when `decorations: false`
-       left no way at all to close the window with the mouse; since then every
-       mode grew its own button ("Отмена" when creating, "Закрыть" in the slot),
-       and Escape has always worked. What remained was a fourth way out sitting
-       exactly where the Ctrl-Tab hint sits, so the two drew over each other. -->
-  {#if mode !== "pinned"}
-    <!-- Tabs as plain text rather than a .seg control. The window has exactly one
-         job, and a bordered segmented control at the top competed with the field
-         below it for first attention — everything weighed the same and the eye had
-         nowhere to land. Underlined text still reads as a choice while staying
-         quieter than the input it introduces.
-
-         This is deliberately NOT the shared .seg: that control exists to make a
-         toggle read as one object among many on a busy screen, and here there is
-         nothing to be one of. The exception is written down so a later pass does
-         not "unify" it back — the same note .seg--underline carries in app.css. -->
-    <div class="tabs">
-      <button class="tab" class:active={mode === "task"} onclick={() => mode = "task"}>{t("Задача")}</button>
-      <button class="tab" class:active={mode === "note"} onclick={() => mode = "note"}>{t("Заметка")}</button>
-      <span class="tabs-spacer"></span>
-      <kbd>Ctrl Tab</kbd>
-      {@render collapseBtn()}
+  <!-- One header for all three modes. No ✕ in the corner: every mode has its own
+       close button at the bottom and Escape always works, and a cross here used to
+       land on the Ctrl Tab hint. -->
+  <div class="head">
+    <div class="seg" role="tablist">
+      {#each [["task", t("Задача")], ["note", t("Заметка")], ["pinned", t("Слот")]] as [m, label] (m)}
+        <button type="button" role="tab" aria-selected={mode === m} class:active={mode === m}
+          onclick={() => switchTo(m as Mode)}>{label}</button>
+      {/each}
     </div>
-  {/if}
+    <span class="spacer"></span>
+    <kbd>Ctrl Tab</kbd>
+    <!-- Collapses the window to a tab at its docked edge. Only shown while that
+         looks possible: with no edge configured, or on a platform that ignores the
+         resize, the first attempt reports failure and the control goes away rather
+         than sitting there doing nothing. -->
+    {#if tabPossible}
+      <button class="quick-tab-btn btn-icon" class:left={dockLeft} title={t("Свернуть к краю")} aria-label={t("Свернуть к краю")} onclick={toggleTab}>
+        <Icon name="dock" size={16} />
+      </button>
+    {/if}
+  </div>
 
   {#if errorMsg}
-    <p class="error">{errorMsg}</p>
+    <p class="error" role="alert">{errorMsg}</p>
   {/if}
 
   {#if mode === "pinned"}
     {#if pinned}
-      <div class="pin-head">
-        <span class="pin-badge">⚡ {pinned.kind === "task" ? t("Задача") : t("Заметка")}</span>
-        <span class="tabs-spacer"></span>
-        {@render collapseBtn()}
-      </div>
-      <!-- svelte-ignore a11y_autofocus -->
-      <input class="pin-title" bind:value={pinnedTitle} placeholder={t("Заголовок...")}
+      <input class="lead-input pin-title" bind:value={pinnedTitle} placeholder={t("Заголовок")}
         oninput={() => saved = false} />
-      <div class="field-with-voice pin-field">
-        <!-- No `rows`: a fixed row count sizes the field to the text instead of to
-             the window, which left a third of a 340px window empty below the
-             buttons. The wrapper takes the leftover height (as .desc-field does
-             in the creation modes) and the textarea fills it. -->
-        <textarea class="pin-text" bind:this={pinnedTextEl} bind:value={pinnedText} placeholder={t("Текст... (Ctrl+Enter — сохранить)")}
-          autofocus oninput={() => saved = false}></textarea>
-        <VoiceButton onText={(text) => {
-          if (!pinnedTextEl) return;
-          pinnedText = insertIntoTextarea(pinnedTextEl, pinnedText, text);
-          saved = false;
-        }} />
+      <!-- The text and the checklist scroll together: two separate scroll boxes in a
+           window this low would leave each a couple of lines tall. -->
+      <div class="slot-body" bind:this={slotBodyEl}>
+        <div class="field-with-voice grow" class:fill={pinned.kind === "note"} data-value={pinnedText}>
+          <!-- svelte-ignore a11y_autofocus -->
+          <textarea class="desc-input pin-text" bind:this={pinnedTextEl} bind:value={pinnedText}
+            placeholder={pinned.kind === "task" ? t("Описание") : t("Текст заметки")}
+            rows="1" autofocus oninput={() => saved = false}></textarea>
+          <VoiceButton onText={(text) => {
+            if (!pinnedTextEl) return;
+            pinnedText = insertIntoTextarea(pinnedTextEl, pinnedText, text);
+            saved = false;
+          }} />
+        </div>
+
+        <!-- The checklist belongs to a task only: notes have no subtasks. Edits here
+             reach the DB by themselves (after a typing pause, and also on Escape and
+             "Save"), so the "Save" button below is about the title and the text. -->
+        {#if pinned.kind === "task"}
+          <div class="subs">
+            <ChecklistEditor
+              bind:value={subsText}
+              placeholder={t("Подзадача на строку (Enter — ещё строка)")}
+              onchange={scheduleSubsFlush}
+            />
+          </div>
+        {/if}
       </div>
 
-      <!-- The checklist belongs to a task only: notes have no subtasks. Edits here
-           reach the DB by themselves (after a typing pause, and also on Escape and
-           "Save"), so the "Save" button below is about the title and the text. -->
-      {#if pinned.kind === "task"}
-        <div class="subs">
-          <div class="subs-head">
-            <span class="subs-label">{t("Подзадачи")}</span>
-          </div>
-          <ChecklistEditor
-            bind:value={subsText}
-            placeholder={t("Подзадача на строку (Enter — ещё строка)")}
-            onchange={scheduleSubsFlush}
-          />
-        </div>
-      {/if}
-
-      <!-- The same footer band the creation modes use: it spans the full width,
-           separating "what the thing is" above from the actions below. The slot
-           used to put its buttons straight on the background, which is part of
-           what made it look like an older screen. -->
       <div class="footer">
-        {#if saved}<span class="pin-saved">{t("Сохранено")}</span>{/if}
-        <span class="tabs-spacer"></span>
-        <button class="btn-ghost" onclick={cancel}>{t("Закрыть")}</button>
+        {@render closeBtn(true)}
+        <span class="spacer"></span>
+        {#if saved}<span class="pin-saved" role="status">{t("Сохранено")}</span>{/if}
+        <!-- Names what is being edited: nothing else in the window says whether the
+             slot holds a task or a note. -->
         <button class="btn-primary" onclick={savePinned} disabled={busy || !pinnedTitle.trim()}>
-          {t("Сохранить")}
+          {pinned.kind === "task" ? t("Сохранить задачу") : t("Сохранить заметку")}
         </button>
       </div>
     {:else}
@@ -568,37 +603,25 @@
            pinned has been deleted. We explain how to pin instead of showing an
            empty window. -->
       <div class="pin-empty">
-        <p class="pin-empty-title">{t("⚡ Слот пуст")}</p>
+        <p class="pin-empty-title">{t("Слот пуст")}</p>
         <p class="pin-empty-hint">
-          {t("Закрепите задачу или заметку кнопкой-молнией в списке — этот хоткей будет открывать её сразу на правку.")}
+          {t("Закрепите задачу или заметку кнопкой-молнией, и она будет открываться здесь сразу на правку")}
         </p>
       </div>
-      <!-- The last place still using the bare .buttons row; the footer band is
-           what every other mode of this window uses. -->
-      <div class="footer">
-        <span class="tabs-spacer"></span>
-        <button class="btn-ghost" onclick={cancel}>{t("Закрыть")}</button>
-      </div>
+      <div class="footer">{@render closeBtn(true)}</div>
     {/if}
   {:else if mode === "task"}
     <!-- The title carries the window. It is borderless and larger than anything
          else here so the window reads as "type here" at a glance instead of as a
          form to be filled in top to bottom. -->
     <!-- svelte-ignore a11y_autofocus -->
-    <input class="lead-input" bind:value={title} placeholder={t("Название задачи...")} autofocus />
+    <input class="lead-input" bind:value={title} placeholder={t("Название задачи")} autofocus />
 
-    <!-- The description is always present rather than behind a "+ описание"
-         toggle. The toggle cost a click and a re-layout to reveal a field that was
-         going to be typed into anyway, and it sat in the same row as the two
-         selects, which is what made that row read as three unrelated controls
-         crammed together. Kept visually quiet so it does not compete with the
-         title above it. -->
     <div class="field-with-voice desc-field">
       <!-- The placeholder is where this gesture is discoverable: nothing else on
-           the screen hints that Shift+Enter does anything. Same wording as the
-           main window's composer, which carries the same hint. -->
+           the screen hints that Shift+Enter does anything. -->
       <textarea class="desc-input" bind:this={descriptionEl} bind:value={description}
-        placeholder={t("Описание... (Shift+Enter — подзадача)")}></textarea>
+        placeholder={t("Описание, Shift Enter добавит подзадачу")}></textarea>
       <VoiceButton onText={(text) => {
         if (!descriptionEl) return;
         description = insertIntoTextarea(descriptionEl, description, text);
@@ -623,19 +646,19 @@
           ariaLabel={t("Категория")}
         />
       </div>
-      <button class="btn-ghost" onclick={cancel}>{t("Отмена")}</button>
-      <button class="btn-primary" onclick={createTask} disabled={!title.trim()}>{t("Создать")}</button>
+      {@render closeBtn(false)}
+      <button class="btn-primary" onclick={createTask} disabled={busy || !title.trim()}>{t("Создать")}</button>
     </div>
   {:else}
     {#if fromClipboard}
-      <p class="clip-hint">{t("Текст из буфера обмена — можно поправить перед сохранением")}</p>
+      <p class="clip-hint">{t("Текст из буфера обмена, его можно поправить")}</p>
     {/if}
     <!-- svelte-ignore a11y_autofocus -->
-    <input class="lead-input" bind:value={noteTitle} placeholder={t("Заголовок заметки...")} autofocus
+    <input class="lead-input" bind:value={noteTitle} placeholder={t("Заголовок заметки")} autofocus
       oninput={() => fromClipboard = false} />
     <div class="field-with-voice desc-field">
       <textarea class="desc-input" bind:this={noteContentEl} bind:value={noteContent}
-        placeholder={t("Текст заметки... (Ctrl+Enter — сохранить)")}
+        placeholder={t("Текст заметки, Ctrl Enter создаст её")}
         oninput={() => fromClipboard = false}></textarea>
       <VoiceButton onText={(text) => {
         if (!noteContentEl) return;
@@ -644,12 +667,10 @@
       }} />
     </div>
 
-    <!-- No .params here: a note has nothing to qualify. The footer keeps its shape
-         so the commit button does not jump between the two tabs. -->
     <div class="footer">
-      <span class="tabs-spacer"></span>
-      <button class="btn-ghost" onclick={cancel}>{t("Отмена")}</button>
-      <button class="btn-primary" onclick={createNote} disabled={!noteTitle.trim() && !noteContent.trim()}>{t("Создать")}</button>
+      {@render closeBtn(true)}
+      <span class="spacer"></span>
+      <button class="btn-primary" onclick={createNote} disabled={busy || (!noteTitle.trim() && !noteContent.trim())}>{t("Создать")}</button>
     </div>
   {/if}
 </div>
@@ -657,70 +678,43 @@
 
 <style>
   .container {
-    position: relative;
-    padding: 14px 16px 0;
     display: flex;
     flex-direction: column;
-    background: var(--bg-primary);
     height: 100vh;
-    box-sizing: border-box;
+    padding: 16px 20px;
+    background: var(--bg-primary);
   }
-  /* No blanket gap. Every group used to be 8px from every other, so the tabs, the
-     title, the selects and the buttons all read as one undifferentiated stack —
-     which is what made a window with four controls feel cramped. Spacing is set
-     per boundary instead, by how related the two sides are. */
-  .tabs {
+
+  .head {
     display: flex;
+    flex-shrink: 0;
     align-items: center;
-    gap: 14px;
-    margin-bottom: 10px;
+    gap: 8px;
+    margin-bottom: 14px;
   }
-  .tabs-spacer {
-    flex: 1;
-  }
-  /* Text, not a segmented control: see the markup. The underline is the same
-     gradient the active tab carries in the main window, so "this one is current"
-     looks the same in both places. */
-  .tab {
-    padding: 2px 0;
-    border: none;
-    background: transparent;
+
+  .spacer { flex: 1; }
+
+  /* A normal item of the header row, so the row lays it out beside the Ctrl Tab
+     hint instead of on top of it. */
+  .quick-tab-btn {
+    padding: 6px;
+    margin-right: -6px;
     color: var(--text-secondary);
-    font-size: 13px;
-    position: relative;
   }
-  .tab:hover {
-    background: transparent;
-    color: var(--text-primary);
-  }
-  .tab.active {
-    color: var(--text-primary);
-    font-weight: 500;
-  }
-  .tab.active::after {
-    content: "";
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: -3px;
-    height: 2px;
-    border-radius: 1px;
-    background: var(--text-primary);
-  }
-  /* Top-right corner, above the content and outside the flow: the window has
-     three different layouts (task, note, pinned) and only one of them has a
-     header row to put this in. position: absolute keeps it in the same place in
-     all three. */
+  .quick-tab-btn:hover { color: var(--text-primary); }
+
+  /* The arrow is drawn for the right edge. */
+  .left :global(svg) { transform: scaleX(-1); }
+
   /* The collapsed tab: the entire window. No padding to fight over, and the
      icon centred, because at 28px wide there is room for nothing else. */
   .quick-tab {
+    display: grid;
+    place-items: center;
     width: 100vw;
     height: 100vh;
-    display: flex;
-    align-items: center;
-    justify-content: center;
     padding: 0;
-    border: none;
     border-radius: 0;
     background: var(--bg-card);
     color: var(--text-secondary);
@@ -730,49 +724,35 @@
     color: var(--text-primary);
   }
 
-  /* In the corner, but NOT absolutely positioned any more: the old ✕ floated
-     over the tab row and landed on the Ctrl-Tab hint. This one is a normal item
-     of the header row, so the row lays it out beside the hint instead of on top
-     of it. The slot and the empty slot have their own header rows for it. */
-  .quick-tab-btn {
-    flex-shrink: 0;
-    color: var(--text-secondary);
-  }
-  .quick-tab-btn:hover {
-    color: var(--text-primary);
-  }
-
-  .error {
-    font-size: 12px;
-    color: var(--danger);
-    margin: 0;
-  }
+  .error,
   .clip-hint {
-    font-size: 11px;
+    margin: 0 0 8px;
+    font-size: 12px;
     color: var(--text-secondary);
-    margin: 0;
   }
+  .error { color: var(--danger); }
+
   /* The one field the window is about. Borderless and larger than the body text:
      a boxed input the same size as everything else made the window read as a form,
      and the first thing to do here is type. The focus ring is dropped with it —
      the caret already sits in this field on open, and a ring around the only lead
      element is noise. */
   .lead-input {
+    flex-shrink: 0;
+    padding: 0;
     border: none;
     background: transparent;
-    padding: 0;
-    font-size: 17px;
+    font-size: 19px;
     font-weight: 500;
     line-height: 1.3;
+    text-overflow: ellipsis;
   }
-  .lead-input:focus {
-    outline: none;
-    border-color: transparent;
-  }
-  .lead-input::placeholder {
-    color: var(--text-secondary);
-    font-weight: 400;
-  }
+  .lead-input:focus,
+  .desc-input:focus { outline: none; }
+
+  .lead-input::placeholder,
+  .desc-input::placeholder { color: var(--text-secondary); }
+
   /* The secondary field fills whatever is left between the title and the footer,
      so the window has no dead space at the bottom regardless of its height. */
   .desc-field {
@@ -781,179 +761,134 @@
     margin-top: 10px;
   }
 
-  /* The slot's text field, same rule as .desc-field above: the quick window is a
-     fixed 340px tall, so whatever does not claim the leftover height leaves a
-     gap under the buttons. */
-  .pin-field {
-    flex: 1;
-    min-height: 0;
-    margin-top: 8px;
-  }
   .desc-input {
     flex: 1;
     min-height: 0;
-    border: none;
-    background: transparent;
     padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
     resize: none;
-    font-size: 13px;
-    color: var(--text-secondary);
+    font-size: 14px;
+    line-height: 1.55;
   }
-  .desc-input:focus {
-    outline: none;
-    border-color: transparent;
-    color: var(--text-primary);
-  }
-  textarea {
-    resize: none;
-    font-size: 13px;
-  }
-  /* The microphone sits in the field's bottom-right corner rather than beside it:
-     the quick-capture window is narrow, and a button in the row would squeeze the
-     text. The wrapper is a flex item like the textarea it replaces, so the
-     surrounding layout is unchanged. */
+
   .field-with-voice {
     position: relative;
     display: flex;
     flex-direction: column;
   }
+
+  /* In the corner of the field rather than beside it: a button in the row would
+     squeeze the text. The text keeps clear of it instead of running underneath. */
   .field-with-voice :global(.voice-btn) {
     position: absolute;
-    right: 6px;
-    bottom: 6px;
-    /* Semi-transparent so it does not hide the last line of text under it. */
-    opacity: 0.75;
+    top: -3px;
+    right: -5px;
   }
-  .field-with-voice :global(.voice-btn:hover),
-  .field-with-voice :global(.voice-btn.recording) {
-    opacity: 1;
-  }
-  /* The footer is a band rather than a row of buttons: it spans the full width by
-     cancelling the container's side padding, and its own background separates
-     "what the thing is" above from "how it is filed" below. The negative margin is
-     what lets the band touch the window edges while the fields stay inset. */
-  .footer {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin: 10px -16px 0;
-    padding: 10px 16px;
-    border-top: 1px solid var(--border);
-    background: var(--bg-card);
-  }
-  .params {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex: 1;
-    /* The two dropdowns share the room left of the buttons instead of sizing to
-       their labels: a category named "Другое" against one named "Саморазвитие"
-       made the pair visibly lopsided. */
-    min-width: 0;
-  }
-  .params :global(button) {
-    font-size: 12px;
-    padding: 3px 8px;
-    max-width: 100%;
-  }
-  /* Editing the pinned item. A creation form is a "blank sheet"; here, by
-     contrast, it matters to see at a glance that something existing is being
-     edited, hence the header with the type and the accent border around the
-     text. */
-  .pin-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .pin-badge {
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--accent);
-    letter-spacing: 0.02em;
-  }
-  .pin-saved {
-    font-size: 11px;
-    color: var(--text-secondary);
-    margin-left: auto;
-  }
-  /* Same shape as .lead-input in the creation modes: borderless and larger than
-     the body text. The slot used to be a form of bordered fields while the rest
-     of the window was a sheet you write on — that mismatch is what read as an
-     older design. */
-  .pin-title {
-    border: none;
-    background: transparent;
-    padding: 0;
-    font-size: 17px;
-    font-weight: 600;
-    line-height: 1.3;
-  }
-  .pin-title:focus {
-    outline: none;
+  .field-with-voice :global(.voice-btn:not(.recording)) {
     border-color: transparent;
+    background: transparent;
   }
-  .pin-title::placeholder {
-    color: var(--text-secondary);
-    font-weight: 400;
-  }
-  /* Borderless like .desc-input, but keeping the accent rule on the left: that
-     stripe is what says "this is an existing thing being edited", as opposed to
-     the blank sheet the creation modes offer. */
-  .pin-text {
+  .field-with-voice:has(:global(.voice-btn)) .desc-input,
+  .grow:has(:global(.voice-btn))::after { padding-right: 32px; }
+
+  /* ===== Slot ===== */
+  .slot-body {
     flex: 1;
     min-height: 0;
-    resize: none;
-    border: none;
-    border-left: 2px solid var(--accent);
-    border-radius: 0;
-    background: transparent;
-    padding: 0 0 0 10px;
-    font-size: 13px;
-    color: var(--text-secondary);
-  }
-  .pin-text:focus {
-    outline: none;
-    color: var(--text-primary);
-  }
-  /* The checklist in the slot, separated from the text by a heading with a
-     counter — without it the two groups of fields merge into one wall. */
-  .subs {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-height: 0;
+    margin-top: 10px;
     overflow-y: auto;
+    /* The scrollbar sits in the window's own margin. */
+    margin-right: -12px;
+    padding-right: 12px;
   }
-  .subs-head {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    margin-bottom: 2px;
+
+  /* As tall as its text: a hidden copy of the text shares the grid cell with the
+     textarea and sets the height. `field-sizing` would do it in one line, but the
+     app's webview does not have it. */
+  .grow { display: grid; }
+  .grow::after {
+    content: attr(data-value) " ";
+    visibility: hidden;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 14px;
+    line-height: 1.55;
   }
-  .subs-label {
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--text-secondary);
+  .grow > textarea,
+  .grow::after { grid-area: 1 / 1; min-width: 0; }
+  .grow > textarea { overflow: hidden; overflow-wrap: anywhere; }
+
+  /* A note has nothing below its text, so the field takes the whole area. */
+  .grow.fill { min-height: 100%; }
+
+  .subs { margin-top: 10px; }
+  .subs :global(.checklist-editor) {
+    max-height: none;
+    border: none;
+    background: transparent;
   }
-  /* The checklist rows and the counter moved into ChecklistEditor: deleting a
-     row means deleting text, so a separate cross is unnecessary. */
+  .subs :global(.cm-content) { padding: 0; }
+  /* A long subtask wraps under its own text, not under the box. */
+  .subs :global(.cm-line) { padding: 3px 0 3px 20px; text-indent: -20px; }
+  .subs :global(.cm-placeholder) { text-indent: 0; }
+
   .pin-empty {
     flex: 1;
     display: flex;
     flex-direction: column;
     justify-content: center;
     gap: 6px;
-    text-align: center;
   }
   .pin-empty-title {
     margin: 0;
-    font-size: 14px;
-    font-weight: 600;
+    font-size: 19px;
+    font-weight: 500;
   }
   .pin-empty-hint {
+    max-width: 380px;
     margin: 0;
+    line-height: 1.5;
+    color: var(--text-secondary);
+  }
+
+  /* ===== Footer ===== */
+  .footer {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+  }
+  .footer .btn-primary { padding: 6px 14px; }
+
+  .close-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-secondary);
+  }
+  .close-btn:first-child { margin-left: -12px; }
+
+  .params {
+    display: flex;
+    flex: 1;
+    gap: 8px;
+    min-width: 0;
+  }
+  /* The two share the room left of the buttons, so a long category name is cut
+     instead of pushing them out of the window. */
+  .params > :global(*) {
+    flex: 0 1 auto;
+    width: auto;
+    min-width: 0;
+  }
+
+  .pin-saved {
     font-size: 12px;
     color: var(--text-secondary);
-    line-height: 1.4;
   }
 </style>
