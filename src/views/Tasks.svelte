@@ -1368,7 +1368,7 @@
   {/if}
 
   {#if isExpanded(task)}
-    <li class="task-sub-panel">
+    <li class="task-sub-panel checklist" class:blank={!subsTextFor(task).trim()}>
       <ChecklistEditor
         value={subsTextFor(task)}
         placeholder={t("Подзадача на строку (Enter — ещё строка)")}
@@ -2059,32 +2059,13 @@
     border-top: 1px solid var(--border);
   }
 
-  /* The cap sits on the content below the header, not on .page itself. It used to
-     be on .page, which made the header inherit it: in List mode the whole bar —
-     search, "Projects", the Active/History/Trash switch, "+ New" — stopped 1200px
-     in and left an empty strip on both sides, while in Board mode (1600px) it ran
-     to the window edge. The same bar in the same place changed width when the view
-     below it changed, which is what showed up in the screenshots.
-
-     The reason for a cap at all is the task rows: a row stretched across a wide
-     monitor puts its title and its chips absurdly far apart. That argument is
-     about the rows, so the cap belongs to them. */
+  /* One ceiling for the header, the list and the board, on the page itself: every
+     child starts and ends on the same lines, and past the ceiling the free space is
+     split between both sides. Capping the children instead left the page as wide as
+     the window, so its auto margins had nothing to centre. */
   .page {
-    margin: 0 auto;
-  }
-
-  /* Left-aligned inside .page, never `margin: 0 auto`. Centring each child made
-     them line up with nothing: .task-list is not a direct child, so it kept the
-     page's left edge at 196px while the chips and the composer — which are —
-     were centred to 288px. Three different left edges on one screen. Everything
-     under the header starts where the header starts; only the width is capped.
-
-     One ceiling for the header, the list and the board. The header used to span the
-     window over a list that stopped at 1200px: the buttons hung past the end of the
-     rows and the strip under them looked like something was missing. */
-  .page > * {
     max-width: 1600px;
-    margin-right: auto;
+    margin: 0 auto;
   }
 
   .page-head {
@@ -2877,7 +2858,7 @@
   /* The subtasks panel / AI preview below the row */
   .task-sub-panel {
     list-style: none;
-    padding: 0 4px 10px 52px;
+    padding: 8px 4px 12px 59px;
     border-bottom: 1px solid var(--border);
     display: flex;
     flex-direction: column;
@@ -2885,10 +2866,14 @@
   }
 
   /* The checklist belongs to the row above it: no line between them, and no box
-     around a few short lines. The frame comes back when there is something to edit. */
+     around a few short lines. The frame comes back when there is something to edit,
+     and stays on an empty one: without it there is no sign of a field at all. */
   .task-row:has(+ .task-sub-panel) { border-bottom-color: transparent; }
 
-  .task-sub-panel :global(.checklist-editor:not(:hover, :focus-within)) {
+  /* 52px and the editor's own 7px put the text under the title. */
+  .task-sub-panel.checklist { padding: 0 4px 10px 52px; }
+
+  .checklist:not(.blank) :global(.checklist-editor:not(:hover, :focus-within)) {
     border-color: transparent;
     background: transparent;
   }

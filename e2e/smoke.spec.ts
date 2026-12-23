@@ -6024,6 +6024,13 @@ test("задачи: шапка и список заканчиваются на �
   // Предел всё же есть: на очень широком экране строки не тянутся до края.
   await page.locator(".seg button", { hasText: "Список" }).click();
   expect(await page.locator(".task-list").evaluate((el) => el.getBoundingClientRect().width)).toBe(1600);
+  // И свободное место делится поровну, а не копится справа.
+  const [left, right] = await page.locator(".page").evaluate((el) => {
+    const a = el.getBoundingClientRect(), b = el.parentElement!.getBoundingClientRect();
+    return [a.left - b.left, b.right - a.right];
+  });
+  expect(left).toBeGreaterThan(50);
+  expect(Math.abs(left - right), `слева ${left}, справа ${right}`).toBeLessThan(20);
 
   // Всё под шапкой начинается там же, где шапка. Потолок ширины не должен
   // центрировать детей: .task-list не прямой ребёнок .page и центрирование его
@@ -8095,4 +8102,23 @@ test("ошибка задач показана один раз", async ({ page }
   await page.getByRole("button", { name: "Создать", exact: true }).click();
   await expect(page.locator(".banner")).toBeVisible();
   await expect(page.getByText("database is locked")).toHaveCount(1);
+});
+
+// Рамка чеклиста в списке прячется, пока его не трогают. У пустого она обязана
+// остаться: иначе после «+» под задачей видна только серая строка текста.
+test("список задач: у пустого чеклиста видна рамка поля, у заполненного нет", async ({ page }) => {
+  await withMock(page);
+  await page.goto("/");
+  await createTask(page, "задача без подзадач");
+  await page.locator(".task-row button[title='Добавить подзадачу']").click();
+  const editor = page.locator(".task-sub-panel .checklist-editor");
+  const border = () => editor.evaluate((el) => getComputedStyle(el).borderTopColor);
+  await page.mouse.move(0, 0);
+  expect(await border()).not.toBe("rgba(0, 0, 0, 0)");
+
+  await editor.click();
+  await page.keyboard.type("первая");
+  await page.locator(".page-title").click();
+  await page.mouse.move(0, 0);
+  await expect.poll(border).toBe("rgba(0, 0, 0, 0)");
 });
