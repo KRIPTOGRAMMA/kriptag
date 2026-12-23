@@ -736,7 +736,7 @@ test("онбординг проходится до конца и больше н
   await expect(page.getByText("Choose the interface language")).toBeVisible();
   await page.getByRole("button", { name: "Next" }).click();
 
-  await expect(page.getByText("Welcome to Kriptag")).toBeVisible();
+  await expect(page.getByText("Tasks, notes and time in one place")).toBeVisible();
   await page.getByRole("button", { name: "Start setup" }).click();
   await page.getByRole("button", { name: "Next" }).click();
   // шаг 3 (Wayland) пропущен: is_wayland → false
@@ -751,6 +751,49 @@ test("онбординг проходится до конца и больше н
   expect(db.settings.onboarding_complete).toBe(true);
   // Выбранный язык сохраняется, а не остаётся только в памяти.
   expect(db.settings.language, "язык из онбординга не сохранился").toBe("en");
+});
+
+// Мастер можно запустить ещё раз из Настроек. Раньше он начинал с «Без ИИ» и
+// выключенной автозагрузки, и пройти его, ничего не меняя, значило выключить и то и
+// другое.
+test("онбординг: повторный проход не сбрасывает провайдера и автозагрузку", async ({ page }) => {
+  await seedDb(page, { tasks: [], notes: [], autostart: true, settings: { onboarding_complete: false, ai_provider: "anthropic" } });
+  await withMock(page);
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "Далее" }).click();
+  await page.getByRole("button", { name: "Начать настройку" }).click();
+  await expect(page.getByRole("radio", { name: /Облачный API/ })).toBeChecked();
+  await page.getByRole("button", { name: "Далее" }).click();
+  await expect(page.getByLabel("Запускать Kriptag при входе в систему")).toBeChecked();
+  await page.getByRole("button", { name: "Далее" }).click();
+  await page.getByRole("button", { name: "Далее" }).click();
+  await page.getByRole("button", { name: "Начать", exact: true }).click();
+
+  await expect(page.locator(".nav")).toBeVisible();
+  const db = JSON.parse(await page.evaluate(() => localStorage.getItem("__mock_db")!));
+  expect(db.settings.ai_provider).toBe("anthropic");
+  expect(db.autostart).toBe(true);
+});
+
+// Кнопки стоят на одном месте на каждом шаге и видны без прокрутки, даже когда сам
+// шаг длиннее окна.
+test("онбординг: кнопка «Далее» не прыгает между шагами", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await seedDb(page, { tasks: [], notes: [], settings: { onboarding_complete: false } });
+  await withMock(page);
+  await page.addInitScript(() => { (window as unknown as { __forceWayland?: boolean }).__forceWayland = true; });
+  await page.goto("/");
+
+  const btn = page.locator("footer .btn-primary");
+  const bottoms = new Set<number>();
+  for (let i = 0; i < 8; i++) {
+    const box = (await btn.boundingBox())!;
+    bottoms.add(Math.round(box.y + box.height));
+    expect(box.y + box.height).toBeLessThanOrEqual(600);
+    if (i < 7) await btn.click();
+  }
+  expect(bottoms.size).toBe(1);
 });
 
 // v0.10.14: страница с биндами композитора — только на Wayland. На X11 и Windows
@@ -778,7 +821,7 @@ test("онбординг: страница биндов композитора �
   await expect(page.getByText("Автозагрузка и хоткеи")).toBeVisible();
   await page.getByRole("button", { name: "Далее" }).click();
 
-  await expect(page.getByText("Хоткеи в композиторе")).toBeVisible();
+  await expect(page.getByText("Хоткеи на Wayland")).toBeVisible();
   // Готовые строки, а не описание: их копируют целиком.
   const conf = page.locator(".conf-block pre").first();
   await expect(conf).toContainText("bind = CTRL SHIFT, N, exec, kriptag --quick-task");
@@ -1995,8 +2038,8 @@ test("онбординг: последний шаг ведёт в Настрой
   await page.getByRole("button", { name: "Далее" }).click();
   // v0.9.64: между автозагрузкой и финалом появился шаг голосового ввода.
   await page.getByRole("button", { name: "Далее" }).click();
-  await expect(page.getByText("Готово!")).toBeVisible();
-  await expect(page.getByText("Настройках → Справка")).toBeVisible();
+  await expect(page.getByText("Всё готово")).toBeVisible();
+  await expect(page.getByText("Остальное собрано в справке, в настройках")).toBeVisible();
 });
 
 // v0.9.64: голосовой ввод требует отдельной модели, поэтому у него свой шаг в
@@ -2020,7 +2063,7 @@ test("онбординг: шаг голосового ввода пропуск�
 
   // шаг необязателен: «Далее» доводит до финала, ничего не скачав
   await page.getByRole("button", { name: "Далее" }).click();
-  await expect(page.getByText("Готово!")).toBeVisible();
+  await expect(page.getByText("Всё готово")).toBeVisible();
 });
 
 // v0.9.64: у распознавания свой раздел, не зависящий от ai_provider — модель
@@ -2075,7 +2118,7 @@ test("онбординг: совет про Hyprland/Sway показываетс
   await expect(page.getByText("композитор")).toHaveCount(0);
   await expect(page.getByText("Быстрый ввод из любого места")).toBeVisible();
   await page.getByRole("button", { name: "Далее" }).click();
-  await expect(page.getByText("Хоткеи в композиторе"), "шаг биндов показан не на Wayland").toHaveCount(0);
+  await expect(page.getByText("Хоткеи на Wayland"), "шаг биндов показан не на Wayland").toHaveCount(0);
 });
 
 // v0.9.27: кнопки на панели форматирования для тех же трёх конструкций.

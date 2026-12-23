@@ -160,7 +160,7 @@
     </div>
   {:else}
     <div class="foot">
-      <button class:btn-primary={!exists} onclick={download} disabled={!selectedUrl}>
+      <button onclick={download} disabled={!selectedUrl}>
         {exists ? t("Перекачать") : t("Скачать модель")}
       </button>
       <span class="status">{exists ? t("Модель загружена, {size}", { size: size(sizeBytes) }) : t("Модель не найдена")}</span>
@@ -189,23 +189,6 @@
     border-top: 1px solid var(--border);
     cursor: pointer;
   }
-
-  /* Drawn here: WebKitGTK paints a native radio with the GTK theme, past the
-     app's colours. */
-  .option input[type="radio"] {
-    appearance: none;
-    flex-shrink: 0;
-    width: 16px;
-    height: 16px;
-    margin-top: 2px;
-    padding: 0;
-    border: 1px solid var(--text-secondary);
-    border-radius: 50%;
-    background: transparent;
-    cursor: inherit;
-  }
-
-  .option input[type="radio"]:checked { border: 5px solid var(--accent); }
 
   .option-body {
     flex: 1;

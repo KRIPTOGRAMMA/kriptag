@@ -1058,9 +1058,9 @@
     "plugin:event|emit": ({ event, payload }) => {
       window.__mockEmit(event, payload);
     },
-    "plugin:autostart|enable": () => {},
-    "plugin:autostart|disable": () => {},
-    "plugin:autostart|is_enabled": () => false,
+    "plugin:autostart|enable": () => { db.autostart = true; persist(); },
+    "plugin:autostart|disable": () => { db.autostart = false; persist(); },
+    "plugin:autostart|is_enabled": () => db.autostart ?? false,
     "plugin:dialog|save": () => db.mockDialogPath ?? null,
     "plugin:dialog|open": () => db.mockDialogPath ?? null,
     // confirm() плагина реализован поверх команды message и возвращает подпись

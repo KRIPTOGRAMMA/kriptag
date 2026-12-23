@@ -162,12 +162,34 @@ input, select, textarea {
     font-family: inherit;
 }
 
-input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+input[type="checkbox"] { accent-color: var(--accent); }
+
+/* Drawn here: WebKitGTK paints a native radio with the GTK theme, past the app's
+   colours. */
+input[type="radio"] {
+    appearance: none;
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    padding: 0;
+    border: 1px solid var(--text-secondary);
+    border-radius: 50%;
+    background: transparent;
+    cursor: inherit;
+}
+
+input[type="radio"]:checked { border: 5px solid var(--accent); }
 
 input:focus, select:focus, textarea:focus {
     outline: 2px solid var(--accent);
     border-color: transparent;
 }
+
+/* A clicked radio already shows that it is chosen; the ring is for the keyboard. */
+input[type="radio"]:focus { border-color: var(--text-secondary); outline-offset: 2px; }
+input[type="radio"]:checked:focus { border-color: var(--accent); }
+input[type="radio"]:focus:not(:focus-visible) { outline: none; }
 
 /* ===== Button variants ===== */
 /* One flat colour. It used to be a gradient between the two accents, and the

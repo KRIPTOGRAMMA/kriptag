@@ -53,7 +53,6 @@ export const EN: Record<string, string> = {
   "Загрузка…": "Loading…",
   "Думаю…": "Thinking…",
   "Все": "All",
-  "Готово!": "Done!",
   // A seeded task status (migration 0029), not the exclamation above
   "Готово": "Done",
 
@@ -411,10 +410,6 @@ export const EN: Record<string, string> = {
   "Остановить и распознать": "Stop and transcribe",
   "Надиктовать (Ctrl+Shift+D)": "Dictate (Ctrl+Shift+D)",
   "Остановить и распознать (Ctrl+Shift+D)": "Stop and transcribe (Ctrl+Shift+D)",
-  "Заметки и быстрый ввод можно надиктовывать. Речь распознаётся на этом компьютере — запись никуда не отправляется.":
-    "Notes and quick capture can be dictated. Speech is recognised on this computer — the recording is never sent anywhere.",
-  "Нужна отдельная модель распознавания. Шаг можно пропустить — модель ставится позже в Настройках → ИИ.":
-    "It needs a separate recognition model. You can skip this step — the model can be installed later in Settings → AI.",
   // Whisper model descriptions (commands/model.rs), translated at render time like
   // the chat-model ones; covered by the "model descriptions are in the EN
   // dictionary" test.
@@ -432,27 +427,13 @@ export const EN: Record<string, string> = {
   "Теги": "Tags",
 
   // --- Onboarding ---
-  "Задачи, заметки и мониторинг активности — всё локально, приватно и с опциональным ИИ.":
-    "Tasks, notes and activity monitoring — all local, private, with optional AI.",
-  "Пара минут настройки — и можно работать.": "A couple of minutes of setup and you’re ready.",
   "ИИ-помощник": "AI assistant",
-  "ИИ переписывает задачи в SMART-формат, генерирует подзадачи и классифицирует их.":
-    "AI rewrites tasks in SMART format, generates subtasks and classifies them.",
-  "Можно включить позже в Настройках": "You can enable it later in Settings",
   "Локальная модель": "Local model",
-  "Приватно, работает оффлайн. GGUF-модель можно скачать прямо здесь.":
-    "Private, works offline. The GGUF model can be downloaded right here.",
   "Облачный API": "Cloud API",
-  "OpenAI или Anthropic — API-ключ вводится в Настройках":
-    "OpenAI or Anthropic — the API key is entered in Settings",
   // "Мониторинг активности" is already declared further down (the help topic
   // uses the same words), so it is not repeated here.
   // One key rather than two around a <code> element: the source's name is no
   // longer part of the sentence, so the phrase need not be split.
-  "Активность отслеживается системно: система сама сообщает о простое и возврате. Настраивать ничего не нужно, содержимое ввода приложению не видно — только факт активности.":
-    "Activity is tracked at the system level: the system itself reports idle and return. Nothing to configure, and the app never sees what you type — only that you were active.",
-  "Если системный источник недоступен, трекинг работает только при окне в фокусе. Текущий режим и его источник видны в Настройках → Мониторинг.":
-    "If no system source is available, tracking only works while the window is focused. The current mode and its source are shown in Settings → Monitoring.",
   "Запускать Kriptag при входе в систему": "Launch Kriptag at login",
   "Быстрая задача из любого места:": "Quick task from anywhere:",
   "На Hyprland/Sway глобальные хоткеи перехватывает композитор — добавь бинд, запускающий":
@@ -462,13 +443,8 @@ export const EN: Record<string, string> = {
   "Трей": "Tray",
   "— быстрое переключение режима (Focus — без уведомлений, Study — помодоро)":
     "— quick mode switching (Focus — no notifications, Study — pomodoro)",
-  "Остальное — в": "Everything else is in",
-  "Настройках → Справка": "Settings → Help",
-  ": там собрано, что умеют заметки, задачи, быстрый ввод, ИИ и мониторинг.":
-    ": it covers what notes, tasks, quick capture, AI and monitoring can do.",
 
   // --- Onboarding ---
-  "Добро пожаловать в Kriptag": "Welcome to Kriptag",
   "Автозагрузка и хоткеи": "Autostart and hotkeys",
   "Начать настройку": "Start setup",
   "Далее": "Next",
@@ -646,24 +622,8 @@ export const EN: Record<string, string> = {
   "Сбросить к дефолту": "Reset to default",
   "Система не отдала эти комбинации (заняты другим приложением):": "The system did not grant these combinations (taken by another app):",
   "Скачать модель": "Download model",
-  "Скопировано ✓": "Copied ✓",
   "Выберите язык интерфейса": "Choose the interface language",
-  "Язык можно сменить позже в Настройках.": "You can change the language later in Settings.",
-  "Быстрый ввод из любого места, не открывая окно:": "Quick capture from anywhere, without opening the window:",
-  "— задача": "— task",
-  "— заметка": "— note",
-  "— заметка из буфера обмена": "— note from the clipboard",
-  "— быстрый слот": "— quick slot",
-  "Комбинации можно изменить в Настройках → Хоткеи.": "The combinations can be changed in Settings → Hotkeys.",
-  "На Wayland их регистрирует композитор — как это прописать, на следующем шаге.": "On Wayland the compositor registers them — the next step shows how to set that up.",
-  "Хоткеи в композиторе": "Compositor hotkeys",
-  "На Wayland глобальные хоткеи регистрирует композитор, а не приложение — поэтому их нужно прописать в его конфиге. Скопируйте строки под свой композитор:": "On Wayland global hotkeys are registered by the compositor, not by the application, so they have to go in its config. Copy the lines for your compositor:",
   "Копировать": "Copy",
-  "Команда — это имя бинарника; если Kriptag не установлен в систему, укажите полный путь до него. Комбинации можно изменить в Настройках → Хоткеи.": "The command is the binary's name; if Kriptag is not installed system-wide, use the full path to it. The combinations can be changed in Settings → Hotkeys.",
-  "— экран «что сейчас»:": "— the current-focus screen:",
-  "— список и доска, переключение": "— list and board, switch with",
-  "— Markdown, вики-ссылки [[…]] и граф связей": "— Markdown, [[wiki links]] and a graph of connections",
-  "— режимы Focus (без уведомлений) и Study (помодоро)": "— Focus mode (no notifications) and Study mode (pomodoro)",
   "Следующая неделя": "Next week",
   "Следующий месяц": "Next month",
   "Сначала добавьте подзадачи": "Add subtasks first",
@@ -695,7 +655,6 @@ export const EN: Record<string, string> = {
   "ч.": "h",
   "Чт": "Thu",
   "Что сейчас?": "What now?",
-  "Шаг {i} из {n}": "Step {i} of {n}",
   "Экспорт (ZIP)": "Export (ZIP)",
   "Экспортировано заметок: {n}": "Notes exported: {n}",
 
@@ -939,4 +898,29 @@ export const EN: Record<string, string> = {
   "{n} ГБ": "{n} GB",
   "{size}, ОЗУ от {ram} ГБ": "{size}, {ram} GB RAM or more",
   "Модель загружена, {size}": "Model downloaded, {size}",
+
+  // Onboarding, after the redesign
+  "{i} из {n}": "{i} of {n}",
+  "Язык можно сменить позже в настройках": "You can change the language later in settings",
+  "Задачи, заметки и время в одном месте": "Tasks, notes and time in one place",
+  "Kriptag хранит всё на этом компьютере. ИИ можно подключить или обойтись без него.": "Kriptag keeps everything on this computer. AI can be connected or left out.",
+  "Настройка займёт пару минут": "Setup takes a couple of minutes",
+  "Переписывает задачи понятнее, предлагает подзадачи и категории": "Rewrites tasks more clearly, suggests subtasks and categories",
+  "Работает без интернета, запросы не покидают компьютер": "Works offline, requests never leave the computer",
+  "OpenAI или Anthropic, ключ вводится в настройках": "OpenAI or Anthropic, the key goes into settings",
+  "Можно включить позже": "Can be turned on later",
+  "Система сама сообщает о простое и возврате. Настраивать ничего не нужно, а то, что вы печатаете, приложению не видно.": "The system itself reports idling and returning. There is nothing to set up, and the app cannot see what you type.",
+  "Если системный источник недоступен, время считается только при окне в фокусе. Текущий режим виден в настройках.": "If the system source is unavailable, time is counted only while the window is in focus. The current mode is shown in settings.",
+  "Быстрый ввод из любого места": "Quick capture from anywhere",
+  "На Wayland их регистрирует композитор: как это прописать, на следующем шаге": "On Wayland the compositor registers them, the next step shows how",
+  "Комбинации можно изменить в настройках": "The combinations can be changed in settings",
+  "Здесь их регистрирует композитор. Скопируйте строки в свой конфиг": "Here the compositor registers them. Copy the lines into your config",
+  "Команда это имя программы. Если Kriptag не установлен в систему, укажите полный путь до него.": "The command is the program name. If Kriptag is not installed system-wide, give the full path to it.",
+  "Заметки можно надиктовывать, речь распознаётся на этом компьютере. Для этого нужна отдельная модель. Шаг можно пропустить.": "Notes can be dictated, speech is recognised on this computer. This needs a separate model. The step can be skipped.",
+  "Всё готово": "All set",
+  "что делать сейчас": "what to do now",
+  "список и доска": "list and board",
+  "Markdown, вики-ссылки и граф": "Markdown, wiki links and the graph",
+  "режимы Focus (без уведомлений) и Study (помодоро)": "Focus (no notifications) and Study (pomodoro) modes",
+  "Остальное собрано в справке, в настройках": "The rest is in Help, inside settings",
 };
