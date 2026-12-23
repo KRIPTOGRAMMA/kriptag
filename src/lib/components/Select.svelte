@@ -11,6 +11,7 @@
   // when it works, and outside a dark panel the mismatch does not read as a fault.
   import { tick } from "svelte";
   import { placeDropdown } from "../menuPos";
+  import Icon from "./Icon.svelte";
 
   export interface Option {
     value: string;
@@ -163,7 +164,7 @@
   onkeydown={onBtnKey}
 >
   <span class="sel-label">{label}</span>
-  <span class="sel-arrow" aria-hidden="true">▾</span>
+  <span class="sel-arrow" aria-hidden="true"><Icon name="chevron" size={12} /></span>
 </button>
 
 {#if open}
@@ -235,8 +236,9 @@
   }
 
   .sel-arrow {
+    display: inline-flex;
     flex-shrink: 0;
-    font-size: 10px;
+    transform: rotate(90deg);
     color: var(--text-secondary);
   }
 

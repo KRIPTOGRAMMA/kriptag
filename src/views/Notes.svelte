@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { noteStore } from "../lib/stores/notes.svelte";
   import { taskStore } from "../lib/stores/tasks.svelte";
@@ -24,7 +24,6 @@
   let editorRef: EditorExports | undefined = $state();
 
   let selectedId: string | null = $state(null);
-  let dailyKey = $state(0); // tracks dailyRequested
   let editTitle = $state("");
   let editContent = $state("");
   let editTags: string[] = $state([]);
@@ -302,6 +301,9 @@
   }
 
   async function openDailyNote() {
+    // The request can arrive before this screen has loaded anything, and an empty list
+    // would mean a second note for today.
+    await noteStore.load();
     const today = new Date();
     const title = localDateKey(today);
     const existing = findByTitle(title);
@@ -333,10 +335,16 @@
 
   // The "open today's note" signal (Ctrl+D from another section).
   $effect(() => {
-    dailyKey;
-    if (noteStore.dailyRequested === 0) return;
-    dailyKey = noteStore.dailyRequested;
-    openDailyNote();
+    if (!noteStore.dailyRequested) return;
+    noteStore.clearDaily();
+    untrack(() => void openDailyNote());
+  });
+
+  // "New note" from the palette.
+  $effect(() => {
+    if (!noteStore.createRequested) return;
+    noteStore.clearCreate();
+    untrack(() => void newNote());
   });
 
   async function newNote() {

@@ -4,7 +4,8 @@
   import Icon from "./Icon.svelte";
   import type { NotificationEntry } from "../types";
 
-  import { t } from "../i18n.svelte";
+  import { t, i18n } from "../i18n.svelte";
+  import { hhmm, localeTag } from "../datetime";
   let { onClose, onOpenNote }: { onClose: () => void; onOpenNote?: (id: string) => void } = $props();
 
   let entries: NotificationEntry[] = $state([]);
@@ -30,13 +31,19 @@
     }
   }
 
+  // The day in words where one word is enough; the time goes to the tooltip then.
   function formatWhen(iso: string): string {
     const d = new Date(iso);
     const now = new Date();
-    const sameDay = d.toDateString() === now.toDateString();
-    const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    if (sameDay) return time;
-    return `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${time}`;
+    if (d.toDateString() === now.toDateString()) return hhmm(d);
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    if (d.toDateString() === yesterday.toDateString()) return t("вчера");
+    return d.toLocaleDateString(localeTag(i18n.lang), { day: "numeric", month: "short" });
+  }
+
+  function fullWhen(iso: string): string {
+    return new Date(iso).toLocaleString(localeTag(i18n.lang), { dateStyle: "long", timeStyle: "short" });
   }
 
   onMount(async () => {
@@ -55,43 +62,46 @@
   }
 </script>
 
+<svelte:window onkeydown={(e) => { if (e.key === "Escape") onClose(); }} />
+
 <div
-  class="notif-overlay"
+  class="overlay notif-overlay"
   role="presentation"
   onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-  onkeydown={(e) => { if (e.key === "Escape") onClose(); }}
 >
-  <div class="notif-panel card" role="dialog" aria-modal="true">
+  <div class="modal notif-panel" role="dialog" aria-modal="true" aria-label={t("Уведомления")}>
     <div class="notif-head">
-      <span class="notif-title">{t("Уведомления")}</span>
+      <h2>{t("Уведомления")}</h2>
       {#if entries.length > 0}
         <button class="btn-sm" onclick={clearAll}>{t("Очистить")}</button>
       {/if}
-      <button class="btn-icon" title={t("Закрыть")} onclick={onClose}>✕</button>
+      <button class="btn-icon" title={t("Закрыть")} aria-label={t("Закрыть")} onclick={onClose}><Icon name="x" size={16} /></button>
     </div>
 
     {#if loading}
-      <div class="notif-empty muted">{t("Загрузка…")}</div>
+      <p class="empty">{t("Загрузка…")}</p>
     {:else if entries.length === 0}
-      <div class="notif-empty muted">{t("Уведомлений пока не было")}</div>
+      <p class="empty">{t("Уведомлений пока не было")}</p>
     {:else}
       <ul class="notif-list">
         {#each entries as e (e.id)}
           {@const clickable = e.entity_type === "note" && !!e.entity_id}
-          <li class="notif-row" class:clickable>
-            <span class="notif-icon"><Icon name={KIND_ICONS[e.kind] ?? "bell"} size={13} /></span>
+          <!-- Unread as of the moment the panel opened: opening it marks everything. -->
+          <li class="notif-row" class:unread={!e.read_at}>
+            <span class="notif-icon"><Icon name={KIND_ICONS[e.kind] ?? "bell"} size={16} /></span>
             {#if clickable}
-              <button class="notif-body notif-body-btn" onclick={() => openEntry(e)} title={t("Открыть заметку")}>
-                <div class="notif-row-title">{e.title}</div>
-                <div class="notif-row-text">{e.body}</div>
+              <button class="notif-body notif-body-btn" onclick={() => openEntry(e)}>
+                <span class="notif-row-title">{e.title}</span>
+                {#if e.body}<span class="notif-row-text">{e.body}</span>{/if}
+                <span class="notif-row-text open">{t("Открыть заметку")}</span>
               </button>
             {:else}
               <div class="notif-body">
-                <div class="notif-row-title">{e.title}</div>
-                <div class="notif-row-text">{e.body}</div>
+                <span class="notif-row-title">{e.title}</span>
+                {#if e.body}<span class="notif-row-text">{e.body}</span>{/if}
               </div>
             {/if}
-            <span class="notif-when muted">{formatWhen(e.created_at)}</span>
+            <time class="notif-when" datetime={e.created_at} title={fullWhen(e.created_at)}>{formatWhen(e.created_at)}</time>
           </li>
         {/each}
       </ul>
@@ -100,64 +110,58 @@
 </div>
 
 <style>
+  /* Beside the sidebar button that opened it: 208px is the sidebar's width. */
   .notif-overlay {
-    position: fixed;
-    inset: 0;
-    z-index: 100;
+    align-items: flex-end;
+    justify-content: flex-start;
+    padding: 16px 16px 16px 220px;
   }
 
   .notif-panel {
-    position: fixed;
-    left: 8px;
-    bottom: 84px;
-    width: 320px;
-    max-height: 60vh;
     display: flex;
     flex-direction: column;
-    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.3);
+    width: 400px;
+    max-width: 100%;
+    max-height: min(560px, 100%);
+    overflow: hidden;
   }
 
   .notif-head {
     display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--border);
     flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    padding: 16px 14px 12px 20px;
   }
 
-  .notif-title {
-    font-weight: 600;
-    font-size: 13px;
+  .notif-head h2 {
     flex: 1;
+    margin: 0;
+    font-size: 15px;
+    font-weight: 500;
   }
 
-  .notif-empty {
-    padding: 20px 12px;
-    text-align: center;
-    font-size: 12px;
-  }
+  .notif-head .btn-icon { padding: 6px; }
+
+  .notif-panel .empty { padding: 8px 20px 24px; }
 
   .notif-list {
-    list-style: none;
     margin: 0;
-    padding: 4px;
+    padding: 0 20px 8px;
+    list-style: none;
     overflow-y: auto;
   }
 
   .notif-row {
     display: flex;
     align-items: flex-start;
-    gap: 8px;
-    padding: 8px;
-    border-radius: var(--radius);
-  }
-
-  .notif-row:hover {
-    background: var(--bg-hover);
+    gap: 12px;
+    padding: 12px 0;
+    border-top: 1px solid var(--border);
   }
 
   .notif-icon {
+    display: inline-flex;
     flex-shrink: 0;
     margin-top: 2px;
     color: var(--text-secondary);
@@ -169,32 +173,41 @@
   }
 
   .notif-body-btn {
+    padding: 0;
     border: none;
     background: transparent;
-    padding: 0;
     text-align: left;
-    cursor: pointer;
-    font: inherit;
-    color: inherit;
   }
 
-  .notif-row-title {
-    font-size: 12px;
-    font-weight: 600;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .notif-row-title,
+  .notif-row-text {
+    display: block;
+    overflow-wrap: anywhere;
   }
+
+  .notif-row-title { color: var(--text-secondary); }
+
+  .unread .notif-row-title {
+    color: var(--text-primary);
+    font-weight: 500;
+  }
+
+  .unread .notif-icon { color: var(--text-primary); }
 
   .notif-row-text {
-    font-size: 11px;
+    font-size: 12px;
     color: var(--text-secondary);
     white-space: pre-wrap;
   }
 
+  .open { text-decoration: underline; text-underline-offset: 2px; }
+  .notif-body-btn:hover .open { color: var(--text-primary); }
+
   .notif-when {
     flex-shrink: 0;
-    font-size: 10px;
-    white-space: nowrap;
+    margin-top: 1px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-secondary);
   }
 </style>

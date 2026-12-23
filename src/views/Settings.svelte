@@ -1143,7 +1143,7 @@
       >
         <span class="swatch" style="background:{currentPresetSwatch};"></span>
         <span class="preset-trigger-name">{currentPresetName}</span>
-        <span class="preset-caret" aria-hidden="true">▾</span>
+        <span class="preset-caret" aria-hidden="true"><Icon name="chevron" size={12} /></span>
       </button>
 
       {#if presetOpen}
@@ -1192,7 +1192,7 @@
           >
             <span class="swatch" style="background:{customPresets.length ? presetSwatch(customPresets[0]) : 'transparent'};"></span>
             <span class="preset-trigger-name">{t("Выбрать набор")}</span>
-            <span class="preset-caret" aria-hidden="true">▾</span>
+            <span class="preset-caret" aria-hidden="true"><Icon name="chevron" size={12} /></span>
           </button>
   
           {#if customOpen}
@@ -2175,8 +2175,9 @@
   }
 
   .preset-caret {
+    display: inline-flex;
+    transform: rotate(90deg);
     color: var(--text-secondary);
-    font-size: 10px;
   }
 
   /* Floats over the fields below instead of pushing them down: seventeen rows

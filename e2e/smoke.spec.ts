@@ -1216,7 +1216,7 @@ test("ошибки задач видны в UI и пропадают после 
   await page.goto("/");
 
   await createTask(page, "первая");
-  await expect(page.locator(".task-error")).toHaveCount(0);
+  await expect(page.locator(".banner")).toHaveCount(0);
 
   // следующее завершение падает, как упала бы Rust-команда
   await page.evaluate(() => {
@@ -1224,14 +1224,14 @@ test("ошибки задач видны в UI и пропадают после 
   });
   await page.locator(".task-check").first().click();
 
-  await expect(page.locator(".task-error")).toContainText("Задача не найдена: xyz");
+  await expect(page.locator(".banner")).toContainText("Задача не найдена: xyz");
   // задача осталась на месте — но теперь понятно, почему
   await expect(page.locator(".task-main", { hasText: "первая" })).toBeVisible();
 
   // успешное завершение снимает баннер (раньше error только выставлялся
   // и висел бы навсегда)
   await page.locator(".task-check").first().click();
-  await expect(page.locator(".task-error")).toHaveCount(0);
+  await expect(page.locator(".banner")).toHaveCount(0);
   await expect(page.locator(".task-main", { hasText: "первая" })).toHaveCount(0);
 });
 
@@ -1244,10 +1244,10 @@ test("ошибку задач можно закрыть крестиком", asy
     (window as any).__mockFailNext = { cmd: "complete_task", msg: "Что-то пошло не так" };
   });
   await page.locator(".task-check").first().click();
-  await expect(page.locator(".task-error")).toBeVisible();
+  await expect(page.locator(".banner")).toBeVisible();
 
-  await page.locator(".task-error button").click();
-  await expect(page.locator(".task-error")).toHaveCount(0);
+  await page.locator(".banner button").click();
+  await expect(page.locator(".banner")).toHaveCount(0);
 });
 
 // v0.9.70: AppError отдаёт «<русский префикс>: <детали>», и до этой версии
@@ -1271,7 +1271,7 @@ test("технический префикс ошибки переводится,
   await page.getByPlaceholder(/Task title|Название задачи/).fill("упадёт");
   await page.getByRole("button", { name: /^(Create|Создать)$/ }).click();
 
-  const banner = page.locator(".task-error");
+  const banner = page.locator(".banner");
   await expect(banner).toContainText("Database error");
   // детали от sqlx не переводятся и не теряются
   await expect(banner).toContainText("no such table: tasks");
@@ -1294,7 +1294,7 @@ test("доменная ошибка не расчленяется по двое�
   await page.getByPlaceholder(/Task title|Название задачи/).fill("вторая");
   await page.getByRole("button", { name: /^(Create|Создать)$/ }).click();
 
-  await expect(page.locator(".task-error")).toContainText("Задача не найдена: abc");
+  await expect(page.locator(".banner")).toContainText("Задача не найдена: abc");
 });
 
 // v0.9.69: часовая шкала собирается через pad2 из общего datetime.ts. Юнит-тесты
@@ -2254,7 +2254,7 @@ test("вики-заметки: автодополнение, [[ссылка]] о
 
   // Ctrl+K находит заметку по содержимому (search_notes)
   await page.keyboard.press("Control+k");
-  await page.getByPlaceholder("Поиск задач и заметок...").fill("Идея]] и");
+  await page.getByPlaceholder("Поиск задач и заметок").fill("Идея]] и");
   await page.locator(".result", { hasText: "Черновик" }).click();
   await expect(title).toHaveValue("Черновик");
 });
@@ -2385,7 +2385,7 @@ test("Ctrl+K находит задачу и открывает раздел за
   await page.getByRole("button", { name: "Дашборд" }).click();
 
   await page.keyboard.press("Control+k");
-  await page.getByPlaceholder("Поиск задач и заметок...").fill("искомая");
+  await page.getByPlaceholder("Поиск задач и заметок").fill("искомая");
   await page.locator(".result", { hasText: "искомая задача" }).click();
 
   await expect(page.getByRole("heading", { name: "Задачи" })).toBeVisible();
@@ -2406,7 +2406,7 @@ test("командная палитра: клавиатурная навигац
 
   // Ввод «дашб» фильтрует действия до «Перейти: Дашборд»
   await page.keyboard.press("Control+k");
-  await page.getByPlaceholder("Поиск задач и заметок...").fill("дашб");
+  await page.getByPlaceholder("Поиск задач и заметок").fill("дашб");
   await expect(page.locator(".result")).toHaveCount(1);
   await expect(page.locator(".result")).toHaveText(/Дашборд/);
   await page.keyboard.press("Enter");
@@ -2475,12 +2475,64 @@ test("спросить заметки: когда ничего не нашлос
   await expect(page.locator(".ask-source")).toHaveCount(0);
 });
 
+// Команды палитры создают, а не просто открывают раздел: «Новая задача» посылала
+// сигнал, который никто не читал, а «Новая заметка» не посылала никакого.
+test("командная палитра: «Новая задача» и «Новая заметка» действительно создают", async ({ page }) => {
+  await withMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Календарь" }).click();
+
+  await page.keyboard.press("Control+k");
+  await page.locator(".result", { hasText: "Новая задача" }).click();
+  await expect(page.locator(".modal").getByPlaceholder("Название задачи")).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await page.keyboard.press("Control+k");
+  await page.locator(".result", { hasText: "Новая заметка" }).click();
+  await expect(page.locator(".cm-content")).toBeVisible();
+  const count = () => page.evaluate(() => JSON.parse(localStorage.getItem("__mock_db")!).notes.length);
+  expect(await count()).toBe(1);
+
+  // Сигнал одноразовый: повторный заход в раздел не создаёт вторую заметку и не
+  // открывает снова «Заметку дня», а возвращает ту, что была открыта последней.
+  await page.keyboard.press("Control+d");
+  await expect.poll(count).toBe(2);
+  const other = page.locator(".note-item", { hasText: "Без названия" });
+  await other.click();
+  await expect(other).toHaveClass(/active/);
+  await page.getByRole("button", { name: "Календарь" }).click();
+  await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
+  await expect(other).toHaveClass(/active/);
+  expect(await count()).toBe(2);
+});
+
+// Метки совпадений экранировались вместе с текстом, и вместо выделенного слова на
+// экране стояло «<mark>».
+test("поиск: совпадение выделено, а не показано разметкой", async ({ page }) => {
+  await seedDb(page, { tasks: [], projects: [], settings: { onboarding_complete: true }, notes: [{
+    id: "n1", title: "Встреча", content: "<b>цифры</b> отчёта к среде", tags: [], pinned: false,
+    created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+  }] });
+  await withMock(page);
+  await page.goto("/");
+  await page.keyboard.press("Control+k");
+  await page.getByPlaceholder("Поиск задач и заметок").fill("отчёта");
+  const row = page.locator(".result", { hasText: "Встреча" });
+  await expect(row.locator("mark")).toHaveText("отчёта");
+  await expect(row.locator(".result-sub")).toHaveText("<b>цифры</b> отчёта к среде");
+
+  // Ничего не нашлось — так и написано, а не полный список команд обратно.
+  await page.getByPlaceholder("Поиск задач и заметок").fill("zzz");
+  await expect(page.getByText("Ничего не найдено")).toBeVisible();
+  await expect(page.locator(".result")).toHaveCount(0);
+});
+
 test("командная палитра: «Спланировать день» переходит в календарь-неделю", async ({ page }) => {
   await withMock(page);
   await page.goto("/");
 
   await page.keyboard.press("Control+k");
-  await page.getByPlaceholder("Поиск задач и заметок...").fill("спланировать");
+  await page.getByPlaceholder("Поиск задач и заметок").fill("спланировать");
   await page.locator(".result", { hasText: "Спланировать день" }).click();
 
   await expect(page.locator(".week-grid")).toBeVisible();
@@ -2494,7 +2546,7 @@ test("командная палитра: «Сменить тему» перек�
   await page.goto("/");
 
   await page.keyboard.press("Control+k");
-  await page.getByPlaceholder("Поиск задач и заметок...").fill("сменить тем");
+  await page.getByPlaceholder("Поиск задач и заметок").fill("сменить тем");
   await page.locator(".result", { hasText: "Сменить тему" }).click();
 
   const db = JSON.parse(await page.evaluate(() => localStorage.getItem("__mock_db")!));
@@ -2560,7 +2612,7 @@ test("цель проекта: прогресс в заголовке групп
   await page.locator(".proj-goal .goal-num").first().fill("1");
   await page.locator(".proj-goal .goal-num").first().blur();
   // чип прогресса появился в модале
-  await expect(page.locator(".proj-goal .goal-chip")).toHaveText("0/1 задач");
+  await expect(page.locator(".proj-bar .proj-figure")).toHaveText("0/1 задач");
   // см. выше: кнопка модалки, не кнопка окна
   await page.locator(".modal").getByRole("button", { name: "Закрыть" }).click();
 
@@ -2577,8 +2629,8 @@ test("цель проекта: прогресс в заголовке групп
   await page.locator(".task-check").click();
   await expect(page.locator(".project-head")).toHaveCount(0); // группа опустела
   await page.getByRole("button", { name: "Проекты" }).click();
-  await expect(page.locator(".proj-goal .goal-chip")).toHaveText("1/1 задач");
-  await expect(page.locator(".proj-goal .goal-chip")).toHaveClass(/met/);
+  await expect(page.locator(".proj-bar .proj-figure")).toHaveText("1/1 задач");
+  await expect(page.locator(".proj-bar")).toHaveClass(/met/);
   // см. выше: кнопка модалки, не кнопка окна
   await page.locator(".modal").getByRole("button", { name: "Закрыть" }).click();
 
@@ -5330,8 +5382,7 @@ test("умные списки: встроенные фильтруют спис�
   // Свой список по категории «Дом»
   await page.locator(".smart-list-add").click();
   await page.getByPlaceholder("Например: Важное").fill("Только дом");
-  // Диалог смарт-списка — не модалка задачи: здесь <select> остался родным.
-  await page.locator(".modal.dialog select").first().selectOption({ label: "Дом" });
+  await pickOption(page, page.locator(".modal.dialog"), "Категория", "Дом");
   await page.getByRole("button", { name: "Создать", exact: true }).click();
 
   await page.locator(".smart-list-chip", { hasText: "Только дом" }).click();
@@ -6682,7 +6733,7 @@ test("язык: экран «Сегодня», палитра и уведомл�
 
   // --- Командная палитра ---
   await page.keyboard.press("Control+k");
-  await expect(page.getByPlaceholder("Search tasks and notes...")).toBeVisible();
+  await expect(page.getByPlaceholder("Search tasks and notes")).toBeVisible();
   const paletteText = await page.locator(".overlay, .backdrop").first().innerText();
   expect(paletteText).not.toMatch(/[а-яА-ЯёЁ]/);
   await page.keyboard.press("Escape");
@@ -7718,7 +7769,7 @@ test("клавиатура: пробел не выполняет заблоки�
   // бэкенда (v0.9.56), поэтому она не выполнилась бы и без фронтового запрета —
   // но пользователь получил бы ошибку в .alert. Клавиатура обязана вести себя
   // как disabled-галочка: молча ничего не делать.
-  await expect(page.locator(".alert")).toHaveCount(0);
+  await expect(page.locator(".alert, .banner")).toHaveCount(0);
 });
 
 test("клавиатура: Delete отправляет задачу под курсором в Корзину", async ({ page }) => {
@@ -8050,4 +8101,17 @@ test("доска: «История» открывает список истор�
   await page.locator(".sub-seg").getByRole("button", { name: "История" }).click();
   await page.locator(".mode-seg").getByRole("button", { name: "Доска" }).click();
   await expect(page.locator(".board")).toBeVisible();
+});
+
+test("ошибка задач показана один раз", async ({ page }) => {
+  await withMock(page);
+  await page.goto("/");
+  await page.evaluate(() => {
+    (window as any).__mockFailNext = { cmd: "create_task", msg: "database is locked" };
+  });
+  await page.getByRole("button", { name: "+ Новая", exact: true }).click();
+  await page.getByPlaceholder("Название задачи").fill("задача");
+  await page.getByRole("button", { name: "Создать", exact: true }).click();
+  await expect(page.locator(".banner")).toBeVisible();
+  await expect(page.getByText("database is locked")).toHaveCount(1);
 });

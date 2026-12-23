@@ -21,10 +21,6 @@ export const EN: Record<string, string> = {
   // --- Command palette ---
   "Новая задача": "New task",
   "Создать задачу": "Create a task",
-  "Создать заметку": "Create a note",
-  "Открыть/создать дневную заметку": "Open/create the daily note",
-  "Календарь-неделя + ИИ-план": "Week calendar + AI plan",
-  "Светлая → тёмная → системная": "Light → dark → system",
   "Новая заметка": "New note",
   "Заметка дня": "Daily note",
   "Спланировать день": "Plan the day",
@@ -208,13 +204,10 @@ export const EN: Record<string, string> = {
 
   // --- Tasks: projects ---
   "Удалить проект (задачи останутся без проекта)": "Delete project (tasks will keep no project)",
-  "Цель:": "Goal:",
-  "задач ·": "tasks ·",
   "мин в": "min per",
   "неделю": "week",
   "месяц": "month",
   "Нет записей": "No records",
-  "Проектов пока нет — создайте первый.": "No projects yet — create the first one.",
   "Название нового проекта": "New project name",
   "— без проекта —": "— no project —",
 
@@ -234,8 +227,6 @@ export const EN: Record<string, string> = {
   "Тег": "Tag",
   "без #": "without #",
   "Не важно": "Doesn’t matter",
-  "Условия комбинируются через «И» — задача должна подойти под все заданные.":
-    "Conditions combine with “AND” — a task must match all of them.",
 
   // --- Notes: list, editor, AI ---
   "Поиск...": "Search...",
@@ -369,7 +360,6 @@ export const EN: Record<string, string> = {
   "Остановить": "Stop",
 
   // --- Search, notifications, model ---
-  "Поиск задач и заметок...": "Search tasks and notes...",
   "Уведомлений пока не было": "No notifications yet",
   "Очистить": "Clear",
   "Модель не найдена": "Model not found",
@@ -498,7 +488,6 @@ export const EN: Record<string, string> = {
   "завтра": "tomorrow",
   "Заголовок не может быть пустым": "The title cannot be empty",
   "Загрузка… {pct}%": "Downloading… {pct}%",
-  "задач": "tasks",
   "За день": "For the day",
   "Закат": "Sunset",
   "Закрепить": "Pin",
@@ -534,7 +523,6 @@ export const EN: Record<string, string> = {
   "Нажмите комбинацию… (Esc — отмена)": "Press a combination… (Esc to cancel)",
   "Название не может быть пустым": "The name cannot be empty",
   "Начать трекинг": "Start tracking",
-  "Начните вводить запрос": "Start typing a query",
   "нед.": "w",
   "Не удалось создать задачу": "Could not create the task",
   "Не удалось создать заметку": "Could not create the note",
@@ -602,7 +590,6 @@ export const EN: Record<string, string> = {
   "Пт": "Fri",
   "пусто": "empty",
   "Работа": "Work",
-  "Разархивировать": "Unarchive",
   "раз в {n} {unit}": "every {n} {unit}",
   // The source is appended by the caller, so the phrase must not name one.
   "расширенный — системный простой/возврат": "extended — system idle/return",
@@ -924,4 +911,23 @@ export const EN: Record<string, string> = {
   "Текст из буфера обмена, его можно поправить": "Text from the clipboard, you can edit it",
   "Заголовок заметки": "Note title",
   "Текст заметки, Ctrl Enter создаст её": "Note text, Ctrl Enter creates it",
+
+  // Search, notifications and projects, after the redesign
+  "Календарь на неделю и план от ИИ": "The week calendar and a plan from AI",
+  "Светлая, тёмная, системная": "Light, dark, system",
+  "Перейти": "Go to",
+  "Действия": "Actions",
+  "Поиск задач и заметок": "Search tasks and notes",
+  "выбрать": "select",
+  "открыть": "open",
+  "вчера": "yesterday",
+  "{name}, в архиве": "{name}, archived",
+  "Название проекта": "Project name",
+  "Цель": "Goal",
+  "Цель: задач": "Goal: tasks",
+  "Цель: минут": "Goal: minutes",
+  "задач и": "tasks and",
+  "Период цели": "Goal period",
+  "Проектов пока нет": "No projects yet",
+  "В список попадёт задача, которая подходит под все условия": "A task gets into the list when it meets every condition",
 };

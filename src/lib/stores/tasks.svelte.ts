@@ -8,8 +8,11 @@ let error: string | null = $state(null);
 // The "open this task" signal, set from global search; Tasks.svelte reacts through
 // an $effect and opens TaskModal.
 let focusTaskId: string | null = $state(null);
-let createRequested = $state(0); // an increment signals opening the creation modal
-let planDayRequested = $state(0); // an increment signals switching to the Calendar week and running the day plan
+// Requests from the palette: each is raised once and cleared by the screen that acts
+// on it. They used to be counters nobody reset, so a screen repeated the action every
+// time it was opened.
+let createRequested = $state(false); // open the creation modal
+let planDayRequested = $state(false); // switching to the Calendar week and running the day plan
 
 // A wrapper instead of a try/catch in every method. The key part is clearing error
 // on success: it used to be only set, so the very first failure left the banner
@@ -45,9 +48,11 @@ export const taskStore = {
   requestFocus(id: string) { focusTaskId = id; },
   clearFocus() { focusTaskId = null; },
   get createRequested() { return createRequested; },
-  requestCreate() { createRequested++; },
+  requestCreate() { createRequested = true; },
+  clearCreate() { createRequested = false; },
   get planDayRequested() { return planDayRequested; },
-  requestPlanDay() { planDayRequested++; },
+  requestPlanDay() { planDayRequested = true; },
+  clearPlanDay() { planDayRequested = false; },
 
   async load() {
     tasks = await guard(() => api.getTasks(), tasks);

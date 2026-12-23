@@ -1,15 +1,28 @@
+<script module lang="ts">
+  export interface PaletteCommand {
+    label: string;
+    hint?: string;
+    /** Always lowercase, in both languages. */
+    keywords: string;
+    /** A name from Icon.svelte, or `path` for an icon drawn elsewhere. */
+    icon?: string;
+    path?: string;
+    combo?: string;
+    group?: "nav";
+    run: () => void;
+  }
+</script>
+
 <script lang="ts">
-  import { taskStore } from "../stores/tasks.svelte";
+  import { onMount, tick } from "svelte";
   import { api } from "../api/tauri";
   import type { TaskSnippet, NoteSnippet } from "../types";
 
-  import { t } from "../i18n.svelte";
-  interface PaletteCommand {
-    label: string;
-    hint?: string;
-    keywords: string;
-    run: () => void;
-  }
+  import { t, i18n } from "../i18n.svelte";
+  import Icon from "./Icon.svelte";
+  import { projectStore } from "../stores/projects.svelte";
+  import { deadlineInfo } from "../taskDates";
+  import { splitMarks, splitMatches, type Part } from "../highlight";
 
   let { commands = [] as PaletteCommand[], onClose, onSelectTask, onSelectNote }: {
     commands?: PaletteCommand[];
@@ -52,21 +65,20 @@
 
   function rebuild(q: string, tasks: TaskSnippet[], notes: NoteSnippet[]) {
     const lq = q.toLowerCase();
-    filteredCommands = commands.filter(c => !lq || c.keywords.includes(lq) || c.label.toLowerCase().includes(lq));
+    filteredCommands = commands.filter(c => !lq || c.keywords.includes(lq) || c.label.toLowerCase().includes(lq) || t(c.label).toLowerCase().includes(lq));
     items = [
       ...filteredCommands.map((_, i) => ({ type: "command" as const, i })),
       ...tasks.map((_, i) => ({ type: "task" as const, i })),
       ...notes.map((_, i) => ({ type: "note" as const, i })),
     ];
-    if (activeIndex >= items.length) activeIndex = items.length > 0 ? 0 : -1;
+    // A new query starts from its best match, not from wherever the cursor was.
+    activeIndex = items.length > 0 ? 0 : -1;
   }
 
   $effect(() => { inputEl?.focus(); });
-  // The initial build
-  $effect(() => {
-    if (items.length > 0) return;
-    rebuild("", [], []);
-  });
+  // The initial build, once. As an effect watching `items` it also ran whenever a query
+  // found nothing, and the full list came back in place of "nothing found".
+  onMount(() => rebuild("", [], []));
 
   function execute(idx: number) {
     const item = items[idx];
@@ -78,85 +90,112 @@
 
   function onKeydown(e: KeyboardEvent) {
     if (e.key === "Escape") { e.preventDefault(); onClose(); }
-    else if (e.key === "ArrowDown") { e.preventDefault(); activeIndex = Math.min(activeIndex + 1, items.length - 1); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); activeIndex = Math.max(activeIndex - 1, 0); }
-    else if (e.key === "Enter" && activeIndex >= 0) { e.preventDefault(); execute(activeIndex); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); move(activeIndex + 1); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); move(activeIndex - 1); }
+    else if (e.key === "Enter" && activeIndex >= 0 && !(e.target as HTMLElement).closest?.(".btn-icon")) { e.preventDefault(); execute(activeIndex); }
   }
 
-  function renderHtml(s: string) {
-    return s.replace(/</g, "&lt;").replace(/<mark>/g, "<mark>").replace(/<\/mark>/g, "</mark>");
+  // What stands under a task's title: the place in its description that matched, or
+  // where it belongs and when it is due.
+  function taskSub(r: TaskSnippet): Part[] {
+    if (r.snippet?.trim()) return splitMarks(r.snippet);
+    const project = projectStore.projects.find(p => p.id === r.item.project_id)?.name;
+    const due = r.item.deadline ? deadlineInfo(r.item.deadline, new Date(), i18n.lang).label : "";
+    const text = [project, due].filter(Boolean).join(", ");
+    return text ? [{ text, hit: false }] : [];
+  }
+
+  function groupOf(item: (typeof items)[number]): string {
+    if (item.type === "task") return t("Задачи");
+    if (item.type === "note") return t("Заметки");
+    return filteredCommands[item.i]?.group === "nav" ? t("Перейти") : t("Действия");
+  }
+
+  let resultsEl: HTMLElement | undefined = $state();
+  function move(to: number) {
+    activeIndex = Math.max(0, Math.min(to, items.length - 1));
+    void tick().then(() => resultsEl?.querySelector(".result.active")?.scrollIntoView({ block: "nearest" }));
   }
 </script>
 
 <svelte:window onkeydown={onKeydown} />
 
+{#snippet parts(list: Part[])}{#each list as p}{#if p.hit}<mark>{p.text}</mark>{:else}{p.text}{/if}{/each}{/snippet}
+
 <div
-  role="button"
-  tabindex="-1"
+  role="presentation"
   class="overlay backdrop"
   onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-  onkeydown={() => {}}
 >
-  <div class="modal panel">
-    <input
-      class="search-input"
-      bind:this={inputEl}
-      bind:value={query}
-      oninput={runSearch}
-      placeholder={t("Поиск задач и заметок...")}
-    />
+  <div class="modal panel" role="dialog" aria-modal="true" aria-label={t("Поиск")}>
+    <div class="search-head">
+      <Icon name="search" size={16} />
+      <input
+        class="search-input"
+        bind:this={inputEl}
+        bind:value={query}
+        oninput={runSearch}
+        placeholder={t("Поиск задач и заметок")}
+      />
+      <button class="btn-icon" title={t("Закрыть")} aria-label={t("Закрыть")} onclick={onClose}><Icon name="x" size={16} /></button>
+    </div>
 
-    <div class="results">
-      {#if items.length === 0}
-        <p class="empty" style="padding:16px;">
-          {query.trim() ? t("Ничего не найдено") : t("Начните вводить запрос")}
-        </p>
-      {:else}
-        {#each items as item, i (item)}
-          {#if i > 0 && item.type !== items[i - 1].type}
-            <div class="group-title-sep"></div>
-          {/if}
+    <div class="results" bind:this={resultsEl}>
+      {#each items as item, i (item)}
+        {@const group = groupOf(item)}
+        {#if i === 0 || group !== groupOf(items[i - 1])}
+          <div class="group">{group}</div>
+        {/if}
+        <!-- mousemove, not mouseenter: scrolling the list with the arrow keys slides rows
+             under a resting pointer, and that must not steal the cursor. -->
+        <button
+          class="result" class:active={i === activeIndex}
+          onclick={() => execute(i)}
+          onmousemove={() => activeIndex = i}
+        >
           {#if item.type === "command"}
             {@const cmd = filteredCommands[item.i]}
-            <button
-              class="result" class:active={i === activeIndex}
-              onclick={() => execute(i)}
-              onmouseenter={() => activeIndex = i}
-            >
-              <div class="result-title">{t(cmd.label)}</div>
-              {#if cmd.hint}
-                <div class="result-sub">{t(cmd.hint)}</div>
+            <span class="result-icon">
+              {#if cmd.path}
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+                  stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d={cmd.path} /></svg>
+              {:else}
+                <Icon name={cmd.icon ?? "chevron"} size={16} />
               {/if}
-            </button>
+            </span>
+            <span class="result-text">
+              <span class="result-title">{t(cmd.label)}</span>
+              {#if cmd.hint}<span class="result-sub">{t(cmd.hint)}</span>{/if}
+            </span>
+            {#if cmd.combo}<kbd>{cmd.combo}</kbd>{/if}
           {:else if item.type === "task"}
             {@const r = taskResults[item.i]}
-            <button
-              class="result" class:active={i === activeIndex}
-              onclick={() => execute(i)}
-              onmouseenter={() => activeIndex = i}
-            >
-              <div class="result-title">{r.item.title}</div>
-              {#if r.snippet}
-                <div class="result-sub">{@html renderHtml(r.snippet)}</div>
-              {/if}
-            </button>
+            {@const sub = taskSub(r)}
+            <span class="result-icon"><Icon name="task" size={16} /></span>
+            <span class="result-text">
+              <span class="result-title">{@render parts(splitMatches(r.item.title, query))}</span>
+              {#if sub.length > 0}<span class="result-sub">{@render parts(sub)}</span>{/if}
+            </span>
           {:else}
             {@const r = noteResults[item.i]}
-            <button
-              class="result" class:active={i === activeIndex}
-              onclick={() => execute(i)}
-              onmouseenter={() => activeIndex = i}
-            >
-              <div class="result-title">{r.item.title}</div>
-              {#if r.snippet}
-                <div class="result-sub">{@html renderHtml(r.snippet)}</div>
-              {:else}
-                <div class="result-sub">{r.item.content}</div>
+            <span class="result-icon"><Icon name="note" size={16} /></span>
+            <span class="result-text">
+              <span class="result-title">{@render parts(splitMatches(r.item.title, query))}</span>
+              {#if r.snippet || r.item.content}
+                <span class="result-sub">{@render parts(splitMarks(r.snippet || r.item.content.slice(0, 200)))}</span>
               {/if}
-            </button>
+            </span>
           {/if}
-        {/each}
-      {/if}
+        </button>
+      {:else}
+        <p class="empty">{t("Ничего не найдено")}</p>
+      {/each}
+    </div>
+
+    <div class="keys">
+      <span><kbd>↑ ↓</kbd> {t("выбрать")}</span>
+      <span><kbd>Enter</kbd> {t("открыть")}</span>
+      <span><kbd>Esc</kbd> {t("закрыть")}</span>
     </div>
   </div>
 </div>
@@ -164,75 +203,111 @@
 <style>
   .backdrop {
     align-items: flex-start;
-    padding-top: 12vh;
+    padding-top: 10vh;
     z-index: 1000;
   }
 
   .panel {
-    width: min(560px, 92vw);
-    max-height: 70vh;
     display: flex;
     flex-direction: column;
+    width: min(600px, 92vw);
+    max-height: 76vh;
     overflow: hidden;
   }
 
-  .search-input {
-    border: none;
+  .search-head {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 12px 12px 20px;
     border-bottom: 1px solid var(--border);
-    border-radius: 0;
-    padding: 12px 16px;
-    font-size: 14px;
+    color: var(--text-secondary);
+  }
+
+  .search-head .btn-icon { padding: 6px; }
+
+  /* No ring: this is the only field, and the caret is always in it. */
+  .search-input {
+    flex: 1;
+    min-width: 0;
+    padding: 4px 0;
+    border: none;
     background: transparent;
+    font-size: 15px;
   }
-  .search-input:focus {
-    outline: none;
-    border-color: transparent;
-    border-bottom-color: var(--accent);
-  }
+  .search-input:focus { outline: none; }
 
   .results {
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
-    padding: 4px;
+    padding: 8px;
   }
 
-  .group-title-sep {
-    height: 1px;
-    margin: 4px 12px;
-    background: var(--border);
+  .group {
+    padding: 8px 12px 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
   }
+
+  .group:not(:first-child) { margin-top: 8px; }
 
   .result {
-    display: block;
+    display: flex;
+    align-items: center;
+    gap: 12px;
     width: 100%;
-    text-align: left;
-    border: none;
-    border-radius: var(--radius);
-    background: transparent;
+    min-height: 36px;
     padding: 6px 12px;
-    cursor: pointer;
+    border: none;
+    background: transparent;
+    text-align: left;
   }
 
-  .result:hover,
-  .result.active {
-    background: var(--bg-hover);
+  /* One highlight for the mouse and the keyboard: two on screen would read as two
+     cursors. */
+  .result:hover { background: transparent; }
+  .result.active { background: var(--bg-hover); }
+
+  .result-icon {
+    display: inline-flex;
+    flex-shrink: 0;
+    color: var(--text-secondary);
   }
 
-  .result-title {
-    font-size: 13px;
+  .result-text {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .result-title,
+  .result-sub {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .result-sub {
     font-size: 12px;
     color: var(--text-secondary);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
-  .result-sub :global(mark) {
-    background: var(--accent);
-    color: var(--bg-primary);
-    border-radius: 2px;
-    padding: 0 2px;
+  mark {
+    background: none;
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+
+  .keys {
+    display: flex;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    padding: 10px 20px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-secondary);
   }
 </style>

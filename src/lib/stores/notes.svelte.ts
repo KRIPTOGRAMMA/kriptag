@@ -8,7 +8,9 @@ let error: string | null = $state(null);
 // The "open this note" signal, set from global search; Notes.svelte reacts through
 // an $effect and selects the note in the editor.
 let focusNoteId: string | null = $state(null);
-let dailyRequested: number = $state(0); // an increment acts as the signal
+// Raised once, cleared by the Notes screen as it acts on it.
+let dailyRequested = $state(false);
+let createRequested = $state(false);
 
 // See tasks.svelte.ts for why this wrapper stays local instead of moving into
 // guard.ts: it closes over the store's own `error` rune.
@@ -31,7 +33,11 @@ export const noteStore = {
   requestFocus(id: string) { focusNoteId = id; },
   clearFocus() { focusNoteId = null; },
   get dailyRequested() { return dailyRequested; },
-  requestDaily() { dailyRequested++; },
+  requestDaily() { dailyRequested = true; },
+  clearDaily() { dailyRequested = false; },
+  get createRequested() { return createRequested; },
+  requestCreate() { createRequested = true; },
+  clearCreate() { createRequested = false; },
 
   async load() {
     notes = await guard(() => api.getNotes(), notes);

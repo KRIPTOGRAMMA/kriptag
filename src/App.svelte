@@ -19,7 +19,7 @@
   import Dashboard from "./views/Dashboard.svelte";
   import Calendar from "./views/Calendar.svelte";
   import Today from "./views/Today.svelte";
-  import SearchOverlay from "./lib/components/SearchOverlay.svelte";
+  import SearchOverlay, { type PaletteCommand } from "./lib/components/SearchOverlay.svelte";
   import PomodoroWidget from "./lib/components/PomodoroWidget.svelte";
   import TrackingWidget from "./lib/components/TrackingWidget.svelte";
   import NotificationPanel from "./lib/components/NotificationPanel.svelte";
@@ -138,20 +138,25 @@
   let lastActivityPing = 0;
   // label and hint are translated in SearchOverlay (`{t(cmd.label)}`); keywords is a
   // search string and is deliberately bilingual. /* i18n-ok */
-  const paletteCommands = [
-    { label: "Новая задача", hint: "Создать задачу", keywords: "новая задача create task", run: () => { activeView = "tasks"; taskStore.requestCreate(); } },
-    { label: "Новая заметка", hint: "Создать заметку", keywords: "новая заметка create note", run: () => { activeView = "notes"; } },
-    { label: "Заметка дня", hint: "Открыть/создать дневную заметку", keywords: "заметка дня daily note today", run: () => { activeView = "notes"; noteStore.requestDaily(); } },
-    { label: "Перейти: Сегодня", keywords: "перейти сегодня go today", run: () => { activeView = "today"; } },
-    { label: "Перейти: Задачи", keywords: "перейти задачи go tasks", run: () => { activeView = "tasks"; } },
-    { label: "Перейти: Заметки", keywords: "перейти заметки go notes", run: () => { activeView = "notes"; } },
-    { label: "Перейти: Граф заметок", keywords: "перейти граф graph notes", run: () => { activeView = "graph"; } },
-    { label: "Перейти: Дашборд", keywords: "перейти дашборд go dashboard", run: () => { activeView = "dashboard"; } },
-    { label: "Перейти: Календарь", keywords: "перейти календарь go calendar", run: () => { activeView = "calendar"; } },
-    { label: "Перейти: Настройки", keywords: "перейти настройки go settings", run: () => { activeView = "settings"; } },
-    { label: "Спланировать день", hint: "Календарь-неделя + ИИ-план", keywords: "спланировать день план calendar plan day", run: () => { activeView = "calendar"; taskStore.requestPlanDay(); } },
-    { label: "Сменить тему", hint: "Светлая → тёмная → системная", keywords: "сменить тема theme dark light", run: cycleTheme },
-  ];
+  const paletteCommands: PaletteCommand[] = $derived([
+    { label: "Новая задача", icon: "plus", keywords: "новая задача создать create new task", run: () => { activeView = "tasks"; taskStore.requestCreate(); } },
+    { label: "Новая заметка", icon: "plus", keywords: "новая заметка создать create new note", run: () => { activeView = "notes"; noteStore.requestCreate(); } },
+    { label: "Заметка дня", icon: "note", combo: shown("daily_note"), keywords: "заметка дня daily note today", run: () => { activeView = "notes"; noteStore.requestDaily(); } },
+    { label: "Спланировать день", icon: "zap", hint: "Календарь на неделю и план от ИИ", keywords: "спланировать день план calendar plan day", run: () => { activeView = "calendar"; taskStore.requestPlanDay(); } },
+    { label: "Сменить тему", icon: "sun", hint: "Светлая, тёмная, системная", keywords: "сменить тема theme dark light", run: cycleTheme },
+    ...NAV.map(item => ({
+      label: item.label,
+      path: item.icon,
+      combo: shown(item.actionId),
+      keywords: `перейти go to ${item.label.toLowerCase()} ${item.view}`,
+      group: "nav" as const,
+      run: () => { activeView = item.view; },
+    })),
+  ]);
+
+  function shown(actionId: string): string {
+    return formatCombo(comboFor(keybinds, actionId)).replaceAll("+", " ");
+  }
 
   function pingActivity() {
     const now = Date.now();
@@ -274,14 +279,14 @@
     {#if taskStore.error}
       <div class="banner">
         <span>{tErr(taskStore.error)}</span>
-        <button class="btn-icon" onclick={() => taskStore.clearError()} style="color:white;">✕</button>
+        <button class="btn-icon" title={t("Закрыть")} aria-label={t("Закрыть")} onclick={() => taskStore.clearError()}><Icon name="x" /></button>
       </div>
     {/if}
 
     {#if noteStore.error}
       <div class="banner">
         <span>{tErr(noteStore.error)}</span>
-        <button class="btn-icon" onclick={() => noteStore.clearError()} style="color:white;">✕</button>
+        <button class="btn-icon" title={t("Закрыть")} aria-label={t("Закрыть")} onclick={() => noteStore.clearError()}><Icon name="x" /></button>
       </div>
     {/if}
 
@@ -290,7 +295,7 @@
     {#if pinnedStore.error}
       <div class="banner pinned-error">
         <span>{tErr(pinnedStore.error)}</span>
-        <button class="btn-icon" onclick={() => pinnedStore.clearError()} style="color:white;">✕</button>
+        <button class="btn-icon" title={t("Закрыть")} aria-label={t("Закрыть")} onclick={() => pinnedStore.clearError()}><Icon name="x" /></button>
       </div>
     {/if}
 
@@ -423,9 +428,11 @@
   .content.flush { padding: 0; }
   .content.flush .banner { margin: 32px 20px 0; }
 
+  .banner .btn-icon { color: inherit; }
+
   .banner {
-    background: var(--danger);
-    color: white;
+    background: color-mix(in srgb, var(--danger) 12%, var(--bg-primary));
+    color: var(--danger);
     padding: 8px 12px;
     border-radius: var(--radius);
     margin-bottom: 10px;

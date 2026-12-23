@@ -16,6 +16,7 @@
   import TaskHistoryDetail from "../lib/components/TaskHistoryDetail.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import PriorityBars from "../lib/components/PriorityBars.svelte";
+  import Select from "../lib/components/Select.svelte";
   import ContextMenu from "../lib/components/ContextMenu.svelte";
   import type { Task, Subtask, Category, CreateTaskPayload, UpdateTaskPayload, Project, GoalSnapshot, ActiveSession, SmartListFilter } from "../lib/types";
   import { hhmm, localeTag } from "../lib/datetime";
@@ -333,6 +334,20 @@
   function goalMet(p: Project): boolean {
     return (p.goal_tasks == null || p.goal_done_tasks >= p.goal_tasks)
         && (p.goal_mins == null || p.goal_done_mins >= p.goal_mins);
+  }
+
+  // The bars of the Projects dialog: one per goal, or the project's own tasks while
+  // it has none.
+  function projectBars(p: Project): { label: string; share: number; met: boolean }[] {
+    const bar = (done: number, total: number, label: string) =>
+      ({ label, share: Math.min(1, done / total), met: done >= total });
+    const out = [];
+    if (p.goal_tasks) out.push(bar(p.goal_done_tasks, p.goal_tasks, t("{done}/{total} задач", { done: p.goal_done_tasks, total: p.goal_tasks })));
+    if (p.goal_mins) out.push(bar(p.goal_done_mins, p.goal_mins, t("{done}/{total} мин", { done: p.goal_done_mins, total: p.goal_mins })));
+    if (out.length === 0 && p.task_total > 0) {
+      out.push({ ...bar(p.task_done, p.task_total, t("{done}/{total} задач", { done: p.task_done, total: p.task_total })), met: false });
+    }
+    return out;
   }
 
   async function toggleGoalHistory(projectId: string) {
@@ -933,7 +948,27 @@
     }
   }
 
+  function closeDialog() {
+    // A field reports its change on blur; removed while focused it would report nothing.
+    (document.activeElement as HTMLElement | null)?.blur();
+    showProjects = false;
+    if (showSmartListModal) { showSmartListModal = false; resetSmartListForm(); }
+  }
+
+  // "New task" from the palette.
+  $effect(() => {
+    if (!taskStore.createRequested) return;
+    taskStore.clearCreate();
+    boardCreateStatus = "Todo";
+    showCreateModal = true;
+  });
+
   function onListKeydown(e: KeyboardEvent) {
+    // An open dialog owns the keyboard: the list behind it must not move.
+    if (showProjects || showSmartListModal) {
+      if (e.key === "Escape" && !e.defaultPrevented) closeDialog();
+      return;
+    }
     // Ctrl+Tab toggles List/Board. Handled before every guard below: those exist to
     // protect the list cursor, but this shortcut belongs to the screen and has to
     // work from the board too — which the cursor guards would otherwise block.
@@ -1377,80 +1412,97 @@
 {/if}
 
 {#if showProjects}
-  <div role="dialog" aria-modal="true" class="overlay backdrop"
-    onclick={(e) => { if (e.target === e.currentTarget) showProjects = false; }}>
-    <div class="modal dialog">
-      <h2 class="dialog-title">{t("Проекты")}</h2>
+  <div role="presentation" class="overlay backdrop"
+    onclick={(e) => { if (e.target === e.currentTarget) closeDialog(); }}>
+    <div class="modal dialog" role="dialog" aria-modal="true" aria-labelledby="projects-title">
+      <div class="dialog-head">
+        <h2 class="dialog-title" id="projects-title">{t("Проекты")}</h2>
+        <button class="btn-icon" title={t("Закрыть")} aria-label={t("Закрыть")} onclick={closeDialog}><Icon name="x" size={16} /></button>
+      </div>
 
       {#if projectStore.error}
         <div class="alert" style="margin:0;">{tErr(projectStore.error)}</div>
       {/if}
 
-      {#each projectStore.projects as p (p.id)}
-        <div class="proj-row" class:archived={p.archived}>
-          <input
-            value={p.name}
-            onchange={(e) => projectStore.update(p.id, { name: e.currentTarget.value })}
-          />
-          <span class="muted proj-progress">{p.task_done}/{p.task_total}</span>
-          <button class="btn-sm" title={p.archived ? t("Разархивировать") : t("В архив")}
-            onclick={() => projectStore.update(p.id, { archived: !p.archived })}>
-            {p.archived ? t("Вернуть") : t("Архив")}
-          </button>
-          <button class="btn-icon btn-danger" title={t("Удалить проект (задачи останутся без проекта)")}
-            aria-label={t("Удалить")} onclick={() => projectStore.remove(p.id)}><Icon name="trash" size={14} /></button>
-        </div>
-        {#if !p.archived}
-          <div class="proj-goal">
-            <span class="muted">{t("Цель:")}</span>
-            <input class="goal-num" type="number" min="0" placeholder="—"
-              value={p.goal_tasks ?? ""}
-              onchange={(e) => projectStore.update(p.id, { goal_tasks: Number(e.currentTarget.value) || 0 })}
-            />
-            <span class="muted">{t("задач ·")}</span>
-            <input class="goal-num" type="number" min="0" step="15" placeholder="—"
-              value={p.goal_mins ?? ""}
-              onchange={(e) => projectStore.update(p.id, { goal_mins: Number(e.currentTarget.value) || 0 })}
-            />
-            <span class="muted">{t("мин в")}</span>
-            <select
-              value={p.goal_period}
-              onchange={(e) => projectStore.update(p.id, { goal_period: e.currentTarget.value as "week" | "month" })}
-            >
-              <option value="week">{t("неделю")}</option>
-              <option value="month">{t("месяц")}</option>
-            </select>
-            {#if goalText(p)}
-              <span class="goal-chip" class:met={goalMet(p)}>{goalText(p)}</span>
-              <button class="btn-sm" onclick={() => toggleGoalHistory(p.id)}>
-                {showGoalHistory[p.id] ? t("Скрыть") : t("История")}
-              </button>
-            {/if}
-            {#if showGoalHistory[p.id]}
-              <div class="goal-history">
-                {#if goalHistoryLoading[p.id]}
-                  <span class="muted">{t("Загрузка…")}</span>
-                {:else if showGoalHistory[p.id].length === 0}
-                  <span class="muted">{t("Нет записей")}</span>
-                {:else}
-                  {#each showGoalHistory[p.id] as snap (snap.id)}
-                    <div class="goal-history-row">
-                      <span class="muted">{snap.recorded_at.slice(0, 16)}</span>
-                      <span>{snap.done_tasks}{snap.goal_tasks != null ? `/${snap.goal_tasks}` : ''} {t("задач")}</span>
-                      <span>·</span>
-                      <span>{snap.done_mins}{snap.goal_mins != null ? `/${snap.goal_mins}` : ''} {t("мин")}</span>
-                    </div>
-                  {/each}
+      <div class="proj-list">
+        {#each projectStore.projects as p (p.id)}
+          <div class="proj">
+            <div class="proj-row">
+              {#if p.archived}
+                <span class="proj-archived" title={p.name}>{t("{name}, в архиве", { name: p.name })}</span>
+              {:else}
+                <input
+                  class="proj-name"
+                  aria-label={t("Название проекта")}
+                  value={p.name}
+                  onchange={(e) => {
+                    const name = e.currentTarget.value.trim();
+                    if (name) projectStore.update(p.id, { name });
+                    else e.currentTarget.value = p.name;
+                  }}
+                />
+                {#if goalText(p)}
+                  <button class="btn-ghost btn-sm" aria-expanded={!!showGoalHistory[p.id]} onclick={() => toggleGoalHistory(p.id)}>
+                    {showGoalHistory[p.id] ? t("Скрыть") : t("История")}
+                  </button>
                 {/if}
+              {/if}
+              <button class={p.archived ? "btn-sm" : "btn-ghost btn-sm"}
+                onclick={() => projectStore.update(p.id, { archived: !p.archived })}>
+                {p.archived ? t("Вернуть") : t("В архив")}
+              </button>
+              <button class="btn-icon proj-del" title={t("Удалить проект (задачи останутся без проекта)")}
+                aria-label={t("Удалить")} onclick={() => projectStore.remove(p.id)}><Icon name="trash" /></button>
+            </div>
+            {#if !p.archived}
+              {#each projectBars(p) as bar (bar.label)}
+                <div class="proj-bar" class:met={bar.met}>
+                  <div class="proj-track"><div class="proj-fill" style="width:{bar.share * 100}%;"></div></div>
+                  <span class="proj-figure">{bar.label}</span>
+                </div>
+              {/each}
+              <div class="proj-goal">
+                <span>{t("Цель")}</span>
+                <input class="goal-num" type="number" min="0" placeholder="—" aria-label={t("Цель: задач")}
+                  value={p.goal_tasks || ""}
+                  onchange={(e) => projectStore.update(p.id, { goal_tasks: Number(e.currentTarget.value) || 0 })}
+                />
+                <span>{t("задач и")}</span>
+                <input class="goal-num" type="number" min="0" step="15" placeholder="—" aria-label={t("Цель: минут")}
+                  value={p.goal_mins || ""}
+                  onchange={(e) => projectStore.update(p.id, { goal_mins: Number(e.currentTarget.value) || 0 })}
+                />
+                <span>{t("мин в")}</span>
+                <span class="goal-period">
+                  <Select
+                    value={p.goal_period}
+                    ariaLabel={t("Период цели")}
+                    onChange={(v) => projectStore.update(p.id, { goal_period: v as "week" | "month" })}
+                    options={[{ value: "week", label: t("неделю") }, { value: "month", label: t("месяц") }]}
+                  />
+                </span>
               </div>
+              {#if goalHistoryLoading[p.id]}
+                <p class="proj-note">{t("Загрузка…")}</p>
+              {:else if showGoalHistory[p.id]}
+                {#each showGoalHistory[p.id] as snap (snap.id)}
+                  <div class="goal-history-row">
+                    <span>{new Date(snap.recorded_at).toLocaleDateString(localeTag(i18n.lang), { day: "numeric", month: "long" })}</span>
+                    {#if snap.goal_tasks}<span>{t("{done}/{total} задач", { done: snap.done_tasks, total: snap.goal_tasks })}</span>{/if}
+                    {#if snap.goal_mins}<span>{t("{done}/{total} мин", { done: snap.done_mins, total: snap.goal_mins })}</span>{/if}
+                  </div>
+                {:else}
+                  <p class="proj-note">{t("Нет записей")}</p>
+                {/each}
+              {/if}
             {/if}
           </div>
-        {/if}
-      {:else}
-        <p class="muted" style="margin:0;font-size:13px;">{t("Проектов пока нет — создайте первый.")}</p>
-      {/each}
+        {:else}
+          <p class="proj-note">{t("Проектов пока нет")}</p>
+        {/each}
+      </div>
 
-      <div class="proj-row">
+      <div class="proj-new">
         <input
           bind:value={newProjectName}
           placeholder={t("Название нового проекта")}
@@ -1458,69 +1510,69 @@
         />
         <button class="btn-primary" onclick={addProject} disabled={!newProjectName.trim()}>{t("Создать")}</button>
       </div>
-
-      <div class="actions">
-        <button class="btn-ghost" onclick={() => showProjects = false}>{t("Закрыть")}</button>
-      </div>
     </div>
   </div>
 {/if}
 
 {#if showSmartListModal}
-  <div role="dialog" aria-modal="true" class="overlay backdrop"
-    onclick={(e) => { if (e.target === e.currentTarget) { showSmartListModal = false; resetSmartListForm(); } }}>
-    <div class="modal dialog">
-      <h2 class="dialog-title">{t("Новый умный список")}</h2>
+  <div role="presentation" class="overlay backdrop"
+    onclick={(e) => { if (e.target === e.currentTarget) closeDialog(); }}>
+    <div class="modal dialog" role="dialog" aria-modal="true" aria-labelledby="smart-title">
+      <div class="dialog-head">
+        <h2 class="dialog-title" id="smart-title">{t("Новый умный список")}</h2>
+        <button class="btn-icon" title={t("Закрыть")} aria-label={t("Закрыть")} onclick={closeDialog}><Icon name="x" size={16} /></button>
+      </div>
 
       {#if smartListStore.error}
         <div class="alert" style="margin:0;">{tErr(smartListStore.error)}</div>
       {/if}
+
+      <p class="proj-note">{t("В список попадёт задача, которая подходит под все условия")}</p>
 
       <label class="field">
         <span class="label">{t("Название")}</span>
         <input bind:value={newSmartListName} placeholder={t("Например: Важное")} />
       </label>
 
-      <div class="pair" style="margin-top:8px;">
-        <label class="field">
+      <div class="pair">
+        <div class="field">
           <span class="label">{t("Категория")}</span>
-          <select bind:value={newSmartListCategory}>
-            <option value="">{t("Любая")}</option>
-            {#each categoryStore.categories as c (c.id)}
-              <option value={c.id}>{categoryStore.name(c.id)}</option>
-            {/each}
-          </select>
-        </label>
-        <label class="field">
+          <Select
+            value={newSmartListCategory}
+            ariaLabel={t("Категория")}
+            onChange={(v) => newSmartListCategory = v}
+            options={[{ value: "", label: t("Любая") }, ...categoryStore.categories.map(c => ({ value: c.id, label: categoryStore.name(c.id) }))]}
+          />
+        </div>
+        <div class="field">
           <span class="label">{t("Приоритет")}</span>
-          <select bind:value={newSmartListPriority}>
-            <option value="">{t("Любой")}</option>
-            {#each Object.entries(PRIORITY_LABELS) as [value, label] (value)}
-              <option {value}>{label}</option>
-            {/each}
-          </select>
-        </label>
+          <Select
+            value={newSmartListPriority}
+            ariaLabel={t("Приоритет")}
+            onChange={(v) => newSmartListPriority = v}
+            options={[{ value: "", label: t("Любой") }, ...Object.entries(PRIORITY_LABELS).map(([value, label]) => ({ value, label }))]}
+          />
+        </div>
       </div>
 
-      <div class="pair" style="margin-top:8px;">
+      <div class="pair">
         <label class="field">
           <span class="label">{t("Тег")}</span>
           <input bind:value={newSmartListTag} placeholder={t("без #")} />
         </label>
-        <label class="field">
+        <div class="field">
           <span class="label">{t("Дедлайн")}</span>
-          <select bind:value={newSmartListHasDeadline}>
-            <option value="">{t("Не важно")}</option>
-            <option value="yes">{t("Есть дедлайн")}</option>
-            <option value="no">{t("Без дедлайна")}</option>
-          </select>
-        </label>
+          <Select
+            value={newSmartListHasDeadline}
+            ariaLabel={t("Дедлайн")}
+            onChange={(v) => newSmartListHasDeadline = v as typeof newSmartListHasDeadline}
+            options={[{ value: "", label: t("Не важно") }, { value: "yes", label: t("Есть дедлайн") }, { value: "no", label: t("Без дедлайна") }]}
+          />
+        </div>
       </div>
 
-      <p class="hint">{t("Условия комбинируются через «И» — задача должна подойти под все заданные.")}</p>
-
       <div class="actions">
-        <button class="btn-ghost" onclick={() => { showSmartListModal = false; resetSmartListForm(); }}>{t("Отмена")}</button>
+        <button class="btn-ghost" onclick={closeDialog}>{t("Отмена")}</button>
         <button class="btn-primary" onclick={createSmartList} disabled={!newSmartListName.trim()}>{t("Создать")}</button>
       </div>
     </div>
@@ -1576,18 +1628,6 @@
       </div>
     </div>
   </div>
-
-  <!-- Store errors are finally visible. taskStore.error used to be set but never
-       rendered anywhere, so a failed operation looked like "the button does not
-       work", with no sign that anything had gone wrong (that is exactly how the
-       recurrence bug presented). This is the same inline .alert already used in
-       Notes and Settings. -->
-  {#if taskStore.error}
-    <div class="alert task-error" role="alert">
-      <span>{tErr(taskStore.error)}</span>
-      <button class="btn-sm" aria-label={t("Скрыть")} onclick={() => taskStore.clearError()} title={t("Скрыть")}><Icon name="x" size={14} /></button>
-    </div>
-  {/if}
 
   {#if selectedIds.size > 0}
     <div class="bulk-bar card">
@@ -1996,6 +2036,14 @@
     gap: 16px;
   }
 
+  .dialog-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .dialog-head .btn-icon { padding: 6px; margin-right: -6px; }
+
   .dialog-title {
     margin: 0;
     font-size: 18px;
@@ -2007,7 +2055,8 @@
     display: flex;
     justify-content: flex-end;
     gap: 8px;
-    margin-top: 4px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
   }
 
   /* The cap sits on the content below the header, not on .page itself. It used to
@@ -2080,14 +2129,6 @@
 
   /* .alert sets the background, colour and padding globally (app.css); only the
      layout for the close button is here. */
-  .task-error {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .task-error span { flex: 1; }
-
   /* Starts small and grows into the free space: a wrapping row breaks by the
      starting size, before anything shrinks. The header must not wrap its main button onto a second line
      while the search field sits there at full width. */
@@ -2117,47 +2158,98 @@
 
 
 
-  .proj-row {
+  .proj-list { border-bottom: 1px solid var(--border); }
+
+  .proj {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .proj-row,
+  .proj-goal,
+  .proj-new {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-bottom: 8px;
   }
 
-  .proj-row input {
+  /* Reads as a heading until it is edited. */
+  .proj-name {
     flex: 1;
     min-width: 0;
+    margin-left: -11px;
+    border-color: transparent;
+    background: transparent;
+    font-size: 14px;
+    font-weight: 500;
+    text-overflow: ellipsis;
+  }
+  .proj-name:hover { border-color: var(--border); }
+
+  .proj-archived {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-secondary);
   }
 
-  .proj-row.archived input {
-    opacity: 0.55;
-    text-decoration: line-through;
+  .proj-del { padding: 6px; margin-right: -6px; }
+  .proj-del:hover { color: var(--danger); }
+
+  .proj-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 120px;
+    align-items: center;
+    gap: 16px;
   }
 
-  .proj-progress {
+  .proj-track {
+    height: 4px;
+    border-radius: 2px;
+    background: var(--bg-hover);
+    overflow: hidden;
+  }
+
+  .proj-fill {
+    height: 100%;
+    background: var(--accent);
+  }
+  .met .proj-fill { background: var(--success); }
+
+  .proj-figure {
+    font-family: var(--font-mono);
     font-size: 12px;
-    flex-shrink: 0;
+    text-align: right;
+    color: var(--text-secondary);
   }
+  .met .proj-figure { color: var(--success); }
 
   .proj-goal {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    margin: -4px 0 10px 8px;
     flex-wrap: wrap;
+    color: var(--text-secondary);
   }
 
   .proj-goal .goal-num {
-    width: 58px;
-    padding: 3px 6px;
-    font-size: 12px;
+    width: 72px;
+    font-family: var(--font-mono);
   }
 
-  .proj-goal select {
-    padding: 3px 6px;
+  .goal-period { width: 112px; }
+
+  .proj-note {
+    margin: 0;
     font-size: 12px;
+    color: var(--text-secondary);
   }
+
+  .proj-list > .proj-note { padding: 14px 0; border-top: 1px solid var(--border); }
+
+  .proj-new input { flex: 1; min-width: 0; }
 
   .goal-chip {
     font-family: var(--font-mono);
@@ -2168,19 +2260,13 @@
 
   .goal-chip.met { color: var(--success); }
 
-  .goal-history {
-    width: 100%;
-    font-size: 11px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 4px 0 0 8px;
-  }
-
   .goal-history-row {
-    display: flex;
-    gap: 4px;
-    align-items: center;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 16px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-secondary);
   }
 
   .day-plan {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { taskStore } from "../lib/stores/tasks.svelte";
   import { routineStore } from "../lib/stores/routines.svelte";
@@ -37,17 +37,18 @@
   let planError: string | null = $state(null);
 
   let aiEnabled = $state(false);
+  let settingsRead = $state(false);
   let showRoutinesModal = $state(false);
 
   // The "plan my day" signal from the command palette (Ctrl+K): switch to the week
   // and start the planner, just like the "⚡ Plan my day" button.
-  let planDayKey = $state(0);
   $effect(() => {
-    planDayKey;
-    if (taskStore.planDayRequested === 0) return;
-    planDayKey = taskStore.planDayRequested;
+    if (!taskStore.planDayRequested) return;
     viewMode = "week";
-    if (aiEnabled) planDay();
+    // Whether there is an AI to ask is known only once the settings have arrived.
+    if (!settingsRead) return;
+    taskStore.clearPlanDay();
+    if (aiEnabled) untrack(() => void planDay());
   });
 
   onMount(() => {
@@ -56,7 +57,7 @@
     categoryStore.load();
     const clock = setInterval(() => now = new Date(), 60_000);
     // Capability detection: with AI turned off the planner is simply hidden
-    api.getSettings().then(s => aiEnabled = s.ai_provider !== "none").catch(() => {});
+    api.getSettings().then(s => aiEnabled = s.ai_provider !== "none").catch(() => {}).finally(() => settingsRead = true);
     const unlisteners: UnlistenFn[] = [];
     (async () => {
       unlisteners.push(await listen<{ blocks: PlannedBlock[]; error: string | null }>("ai-plan", (e) => {
