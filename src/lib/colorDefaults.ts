@@ -25,27 +25,27 @@ export type ColorKey =
   | "color_border";
 
 const LIGHT: Record<ColorKey, string> = {
-  color_accent: "#6366f1",
-  color_accent_secondary: "#a855f7",
-  color_bg: "#ffffff",
-  color_bg_secondary: "#f4f2f8",
-  color_bg_hover: "#eae7f2",
+  color_accent: "#171717",
+  color_accent_secondary: "#c23a18",
+  color_bg: "#fafafa",
+  color_bg_secondary: "#f1f1f2",
+  color_bg_hover: "#e6e6e8",
   color_bg_card: "#ffffff",
-  color_text_secondary: "#666666",
-  color_text: "#1a1a1a",
-  color_border: "#e2dfea",
+  color_text_secondary: "#55555a",
+  color_text: "#171717",
+  color_border: "#dededf",
 };
 
 const DARK: Record<ColorKey, string> = {
-  color_accent: "#6366f1",
-  color_accent_secondary: "#c084fc",
-  color_bg: "#0f0f0f",
-  color_bg_secondary: "#191722",
-  color_bg_hover: "#242031",
-  color_bg_card: "#1c1a24",
-  color_text_secondary: "#999999",
-  color_text: "#f5f5f5",
-  color_border: "#2f2b3c",
+  color_accent: "#ededed",
+  color_accent_secondary: "#ff7352",
+  color_bg: "#141415",
+  color_bg_secondary: "#0f0f10",
+  color_bg_hover: "#232325",
+  color_bg_card: "#19191b",
+  color_text_secondary: "#a0a0a6",
+  color_text: "#ededed",
+  color_border: "#2b2b2d",
 };
 
 // What the swatch shows: the user's value when set, otherwise what the screen

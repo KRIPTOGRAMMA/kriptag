@@ -40,51 +40,56 @@
     { value: "anthropic", label: "Anthropic" },
   ]);
 
-  // Each preset sets a pair of accents (primary plus secondary, the .btn-primary
-  // gradient) with one button; "Custom" leaves the manual pickers below untouched.
-  // `bg` is optional: most presets only recolour the accents and leave whatever
-  // background is in effect, but one that carries its own ground has to set it,
-  // since every other surface is derived from that one value.
+  // `accent` paints actions (buttons, focus, the current choice), `accentSecondary`
+  // is the colour of time: the current moment, running timers, overdue. The stored
+  // keys keep their old names. `bg` is optional: a preset that carries its own
+  // ground sets it, since every other surface is derived from that one value.
+  //
+  // Time has to be told apart from the action and from "all good", so where the
+  // palette's usual second colour was a cold or a neighbouring hue, it is taken
+  // from the warm end of the same palette instead.
   const THEME_PRESETS: { name: string; accent: string; accentSecondary: string; bg?: string }[] = $derived([
-    // Matches the app.css defaults, so this preset is the way back to the
-    // stock look after trying the others.
-    { name: "Indigo", accent: "#6366f1", accentSecondary: "#a855f7" },
+    // The stock look of app.css, stored as "nothing chosen": its button is the ink
+    // colour, which differs between light and dark, and a fixed value could not
+    // follow the mode.
+    { name: t("Воронка"), accent: "", accentSecondary: "", bg: "" },
+    { name: "Indigo", accent: "#6366f1", accentSecondary: "#f97316" },
     // The rest carry their own ground. Grounds and accents are taken from the
     // established editor palettes, but every pair was re-measured against the
     // surfaces this app derives from them: the accent clears 4.5 both on the
     // background and on a card, which is what the originals do not guarantee —
     // they were tuned for syntax on one flat colour, not for UI on a stack.
-    { name: "Ember", accent: "#ff6b35", accentSecondary: "#ff9f1c", bg: "#0d1117" },
-    { name: "Nord", accent: "#88c0d0", accentSecondary: "#b48ead", bg: "#2e3440" },
-    { name: "Dracula", accent: "#c9a9fb", accentSecondary: "#ff79c6", bg: "#282a36" },
-    { name: "Tokyo", accent: "#7aa2f7", accentSecondary: "#bb9af7", bg: "#1a1b26" },
+    { name: "Ember", accent: "#ff6b35", accentSecondary: "#ffb347", bg: "#0d1117" },
+    { name: "Nord", accent: "#88c0d0", accentSecondary: "#d08770", bg: "#2e3440" },
+    { name: "Dracula", accent: "#c9a9fb", accentSecondary: "#ffb86c", bg: "#282a36" },
+    { name: "Tokyo", accent: "#7aa2f7", accentSecondary: "#ff9e64", bg: "#1a1b26" },
     { name: "Gruvbox", accent: "#fabd2f", accentSecondary: "#fe8019", bg: "#282828" },
-    { name: "Everforest", accent: "#a7c080", accentSecondary: "#dbbc7f", bg: "#2d353b" },
+    { name: "Everforest", accent: "#a7c080", accentSecondary: "#e69875", bg: "#2d353b" },
     // The light half. Their accents are deliberately darker than the originals:
     // Solarized's own #268bd2 gives 3.56 on a card, below legibility, because a
     // card here sits lighter than the ground it came from.
-    { name: "Solarized", accent: "#1a6ea8", accentSecondary: "#1a7f74", bg: "#fdf6e3" },
+    { name: "Solarized", accent: "#1a6ea8", accentSecondary: "#cb4b16", bg: "#fdf6e3" },
     { name: t("Роза"), accent: "#6f5b87", accentSecondary: "#a8524f", bg: "#faf4ed" },
-    { name: t("Песок"), accent: "#8a5a2b", accentSecondary: "#a0522d", bg: "#f5f0e8" },
+    { name: t("Песок"), accent: "#8a5a2b", accentSecondary: "#b3261e", bg: "#f5f0e8" },
     // The user's own trials. Slate's ground is darker than the #4A5568 that was
     // sent: a mid-luminance ground sank both accents (2.52 and 1.49), because
     // there is no room to derive a stack from it in either direction. Its accent
     // was lifted for the same reason — #E8744F read 3.76 on a card.
-    { name: t("Латунь"), accent: "#c8a96e", accentSecondary: "#e0c892", bg: "#111111" },
-    { name: t("Полярный"), accent: "#e4f0f6", accentSecondary: "#8fb8d8", bg: "#0a0f1e" },
-    { name: t("Неон"), accent: "#ff3d8b", accentSecondary: "#ff6b9d", bg: "#080808" },
-    { name: t("Пергамент"), accent: "#f0e6c8", accentSecondary: "#c8b88a", bg: "#1c1c1e" },
+    { name: t("Латунь"), accent: "#c8a96e", accentSecondary: "#ff8a5c", bg: "#111111" },
+    { name: t("Полярный"), accent: "#e4f0f6", accentSecondary: "#ff9e7a", bg: "#0a0f1e" },
+    { name: t("Неон"), accent: "#ff3d8b", accentSecondary: "#ffb02e", bg: "#080808" },
+    { name: t("Пергамент"), accent: "#f0e6c8", accentSecondary: "#e88a5a", bg: "#1c1c1e" },
     { name: t("Серебро"), accent: "#c0c0c0", accentSecondary: "#c41e3a", bg: "#0a0a0a" },
-    { name: t("Сланец"), accent: "#f59b76", accentSecondary: "#3fa9a6", bg: "#232833" },
-    { name: t("Орхидея"), accent: "#e8b4d8", accentSecondary: "#b48ead", bg: "#12111a" },
+    { name: t("Сланец"), accent: "#f59b76", accentSecondary: "#ffd84d", bg: "#232833" },
+    { name: t("Орхидея"), accent: "#e8b4d8", accentSecondary: "#ff9a76", bg: "#12111a" },
   ]);
 
   // Split by how much damage a wrong value does. The accent and the backgrounds
   // are what people come here to change; text and borders are one bad pick away
   // from an unreadable screen, so they live behind a disclosure.
   const MAIN_COLORS: [ColorKey, string][] = $derived([
-    ["color_accent", t("Акцент")],
-    ["color_accent_secondary", t("Доп. акцент")],
+    ["color_accent", t("Действие")],
+    ["color_accent_secondary", t("Время и просрочка")],
     ["color_bg", t("Фон")],
   ]);
 
@@ -158,6 +163,11 @@
   function applyPreset(accent: string, accentSecondary: string, bg?: string) {
     settings.color_accent = accent;
     settings.color_accent_secondary = accentSecondary;
+    // The stock look: every key back to "nothing chosen".
+    if (bg === "") {
+      resetColors();
+      return;
+    }
     // A preset without its own ground leaves the current one alone; one that has
     // it also clears the manual overrides of the derived surfaces, or a leftover
     // "second plane" from an earlier choice would sit on top of the new ground.
@@ -233,7 +243,7 @@
     previewColors({
       color_accent: p.accent,
       color_accent_secondary: p.accentSecondary,
-      ...(p.bg
+      ...(p.bg !== undefined
         ? {
             color_bg: p.bg,
             color_bg_secondary: "",
@@ -265,12 +275,25 @@
     settings.custom_theme_presets = serializePresets(customPresets);
   }
 
-  // A saved set is shown as the same two-stop gradient the built-in presets use,
+  // Two flat halves rather than a blend: the two colours do different jobs, and a
+  // gradient between them shows a third one that appears nowhere in the app.
+  function swatchFill(a: string, b: string): string {
+    return `linear-gradient(135deg, ${a} 50%, ${b} 50%)`;
+  }
+
+  function builtinSwatch(p: { accent: string; accentSecondary: string }): string {
+    return swatchFill(
+      colorSwatch("color_accent", p.accent, isDark),
+      colorSwatch("color_accent_secondary", p.accentSecondary, isDark),
+    );
+  }
+
+  // A saved set is shown as the same two-tone swatch the built-in presets use,
   // falling back to the theme default when a colour follows it.
   function presetSwatch(preset: ThemePreset): string {
     const a = colorSwatch("color_accent", preset.colors.color_accent ?? "", isDark);
     const b = colorSwatch("color_accent_secondary", preset.colors.color_accent_secondary ?? "", isDark);
-    return `linear-gradient(135deg, ${a}, ${b})`;
+    return swatchFill(a, b);
   }
 
   let settings: AppSettings = $state({
@@ -326,8 +349,8 @@
 
   // --- The preset dropdown ---
   //
-  // Seventeen presets no longer fit a row of buttons. A listbox rather than a
-  // native <select>, because the gradient swatch is half of what a preset says
+  // Eighteen presets no longer fit a row of buttons. A listbox rather than a
+  // native <select>, because the swatch is half of what a preset says
   // and <option> cannot carry one.
   let presetOpen = $state(false);
   let presetOptionEls: HTMLButtonElement[] = $state([]);
@@ -353,8 +376,8 @@
 
   const currentPresetSwatch = $derived(
     currentPreset
-      ? `linear-gradient(135deg, ${currentPreset.accent}, ${currentPreset.accentSecondary})`
-      : `linear-gradient(135deg, ${colorSwatch("color_accent", settings.color_accent, isDark)}, ${colorSwatch("color_accent_secondary", settings.color_accent_secondary, isDark)})`,
+      ? builtinSwatch(currentPreset)
+      : swatchFill(colorSwatch("color_accent", settings.color_accent, isDark), colorSwatch("color_accent_secondary", settings.color_accent_secondary, isDark)),
   );
 
   function choosePreset(p: { accent: string; accentSecondary: string; bg?: string }) {
@@ -835,6 +858,7 @@
       // App.svelte keeps its own copy of the hotkeys for the keydown handler —
       // without this event a rebinding would only take effect after a reload.
       window.dispatchEvent(new CustomEvent("keybinds-saved", { detail: settings.keybinds }));
+      window.dispatchEvent(new CustomEvent("settings-saved", { detail: $state.snapshot(settings) }));
       saved = true;
       setTimeout(() => saved = false, 2000);
     } catch (e) {
@@ -1073,7 +1097,7 @@
 
     <!-- The caption is what tells the toggle apart from the language field above
          it. Spacing alone was not enough: everything else in this panel is
-         labelled ("Язык" above, "Пресеты акцента" below), so an unlabelled row of
+         labelled ("Язык" above, "Набор цветов" below), so an unlabelled row of
          buttons read as a continuation of the field before it.
 
          .sub-label, the same element the accent presets use — a caption for a
@@ -1095,8 +1119,8 @@
       {/each}
     </div>
 
-    <div class="sub-label">{t("Пресеты акцента")}</div>
-    <!-- A listbox rather than a native <select>: the gradient swatch is half of
+    <div class="sub-label">{t("Набор цветов")}</div>
+    <!-- A listbox rather than a native <select>: the swatch is half of
          what a preset says, and <option> cannot carry one. Closing on focusout
          covers both a click elsewhere and tabbing away, with no global listener
          to leak. -->
@@ -1135,7 +1159,7 @@
                 onfocus={() => previewPreset(p)}
                 onclick={() => choosePreset(p)}
               >
-                <span class="swatch" style="background:linear-gradient(135deg, {p.accent}, {p.accentSecondary});"></span>
+                <span class="swatch" style="background:{builtinSwatch(p)};"></span>
                 {p.name}
               </button>
             </li>

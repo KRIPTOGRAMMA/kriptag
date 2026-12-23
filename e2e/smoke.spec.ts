@@ -451,23 +451,23 @@ test("настройки: родных списков не осталось, у 
       s => s.closest("label")?.textContent?.trim().slice(0, 30) ?? "?"));
   expect(natives, "остался родной <select>").toEqual([]);
 
-  // Пресеты акцента — свой листбокс, а не <select>, и это не должно откатиться.
+  // Набор цветов — свой листбокс, а не <select>, и это не должно откатиться.
   await expect(page.locator(".preset-select")).toHaveCount(1);
 
   // У переключателя темы есть подпись, как у всего остального в этой панели.
-  // Одних отступов не хватило: «Язык» сверху и «Пресеты акцента» снизу подписаны,
+  // Одних отступов не хватило: «Язык» сверху и «Набор цветов» снизу подписаны,
   // и безымянный ряд кнопок между ними читался как продолжение поля языка.
   const themeLabel = page.locator(".sub-label", { hasText: "Тема" }).first();
   await expect(themeLabel).toBeVisible();
 
-  // Подпись оформлена и отбита так же, как соседняя «Пресеты акцента», иначе
+  // Подпись оформлена и отбита так же, как соседняя «Набор цветов», иначе
   // рядом стояли бы два заголовка одного уровня, выглядящие по-разному.
   const rhythm = await page.evaluate(() => {
     const lang = [...document.querySelectorAll("label.field")]
       .find(l => l.textContent?.includes("Язык")) as HTMLElement;
     const labels = [...document.querySelectorAll(".sub-label")] as HTMLElement[];
     const theme = labels.find(l => l.textContent?.trim() === "Тема")!;
-    const preset = labels.find(l => l.textContent?.includes("Пресеты"))!;
+    const preset = labels.find(l => l.textContent?.includes("Набор цветов"))!;
     const seg = document.querySelector(".theme-seg") as HTMLElement;
     const box = document.querySelector(".preset-select") as HTMLElement;
     const r = (e: HTMLElement) => e.getBoundingClientRect();
@@ -4110,7 +4110,7 @@ test("тёмная тема применяется и переживает пе�
   await expect(page.locator("html")).toHaveClass(/dark/);
 });
 
-test("пресет цветов: задаёт основной и дополнительный акцент, переживает перезагрузку", async ({ page }) => {
+test("пресет цветов: задаёт цвет действия и цвет времени, переживает перезагрузку", async ({ page }) => {
   await withMock(page);
   await page.goto("/");
 
@@ -4118,17 +4118,19 @@ test("пресет цветов: задаёт основной и дополни
   await choosePreset(page, "Nord");
 
   const accent = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim());
-  const secondary = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent-secondary").trim());
+  const secondary = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--time").trim());
   expect(accent).toBe("#88c0d0");
-  expect(secondary).toBe("#b48ead");
+  // Оттенок из пресета, подтянутый до читаемости на фоне Nord.
+  expect(secondary).toMatch(/^#[0-9a-f]{6}$/);
+  expect(secondary).not.toBe(accent);
 
   await waitSettingsSaved(page);
   await page.reload();
 
   const accentAfter = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim());
-  const secondaryAfter = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent-secondary").trim());
+  const secondaryAfter = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--time").trim());
   expect(accentAfter).toBe("#88c0d0");
-  expect(secondaryAfter).toBe("#b48ead");
+  expect(secondaryAfter).toBe(secondary);
 });
 
 test("настройки: сохраняются сами, кнопки «Сохранить» нет", async ({ page }) => {
@@ -4175,15 +4177,15 @@ test("пресеты: выпадающий список открывается, 
   const trigger = page.locator(".preset-trigger");
   const list = page.locator(".preset-list");
 
-  // Пока ничего не выбрано — цвета свои, а не пресетные.
-  await expect(trigger).toContainText("Свои цвета");
+  // Пока ничего не выбрано — действует стандартный набор.
+  await expect(trigger).toContainText("Воронка");
   await expect(list).toHaveCount(0);
 
   await trigger.click();
   await expect(list).toBeVisible();
   await expect(trigger).toHaveAttribute("aria-expanded", "true");
-  // Все 17 пресетов в списке, а не только влезшие в строку.
-  await expect(page.locator(".preset-option")).toHaveCount(17);
+  // Все 18 пресетов в списке, а не только влезшие в строку.
+  await expect(page.locator(".preset-option")).toHaveCount(18);
 
   await page.locator(".preset-option", { hasText: "Nord" }).click();
   // Выбор закрывает список и подставляется в кнопку.
@@ -4193,7 +4195,7 @@ test("пресеты: выпадающий список открывается, 
 
   // Ручная правка акцента снимает имя пресета: подпись отражает состояние, а не
   // запомненный клик.
-  const advanced = page.locator("label.check", { hasText: "Акцент" }).first();
+  const advanced = page.locator("label.check", { hasText: "Действие" }).first();
   await advanced.locator("input.color-input").evaluate((el: HTMLInputElement) => {
     el.value = "#123456";
     el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -4242,7 +4244,7 @@ test("пресеты: увиденное в превью не сохраняет
   await page.reload();
   await page.getByRole("button", { name: "Настройки" }).click();
   // В базу просмотренный пресет не попал.
-  await expect(page.locator(".preset-trigger").first()).toContainText("Свои цвета");
+  await expect(page.locator(".preset-trigger").first()).toContainText("Воронка");
 });
 
 test("пресеты: список закрывается по Escape и ходит стрелками", async ({ page }) => {
@@ -4278,7 +4280,7 @@ test("пресет Ember: приносит свой фон, поверхност
     const get = (n: string) => s.getPropertyValue(n).trim();
     return {
       accent: get("--accent"),
-      secondary: get("--accent-secondary"),
+      secondary: get("--time"),
       bg: get("--bg-primary"),
       card: get("--bg-card"),
       border: get("--border"),
@@ -4287,7 +4289,7 @@ test("пресет Ember: приносит свой фон, поверхност
   });
 
   expect(vars.accent).toBe("#ff6b35");
-  expect(vars.secondary).toBe("#ff9f1c");
+  expect(vars.secondary).toBe("#ffb347");
   expect(vars.bg).toBe("#0d1117");
   // Выведенные: не пустые, не равны подложке и светлее её — фон почти чёрный.
   for (const name of ["card", "border"] as const) {
@@ -4295,7 +4297,7 @@ test("пресет Ember: приносит свой фон, поверхност
     expect(vars[name], name).not.toBe(vars.bg);
   }
   // Текст подписей на почти чёрном обязан быть светлым.
-  expect(vars.textSecondary).toBe("#a0a0a0");
+  expect(parseInt(vars.textSecondary.slice(1, 3), 16)).toBeGreaterThan(0x80);
 });
 
 test("переключение темы снимает фон, оставшийся от пресета", async ({ page }) => {
@@ -4610,7 +4612,7 @@ test("настройки: текст и границы спрятаны за р�
 
   // Три основных поля видны без единого клика: остальные поверхности выводятся
   // из фона, а не задаются отдельно.
-  for (const label of ["Акцент", "Доп. акцент", "Фон"]) {
+  for (const label of ["Действие", "Время и просрочка", "Фон"]) {
     await expect(page.locator("label.check", { hasText: label }).first()).toBeVisible();
   }
 
@@ -4710,7 +4712,7 @@ test("настройки: свотч неустановленного цвета
 
   // Мок отдаёт все color_* пустыми, значит все свотчи — дефолтные.
   const bg = page.locator("label.check", { hasText: "Фон" }).first().locator("input.color-input");
-  await expect(bg).toHaveValue("#ffffff");
+  await expect(bg).toHaveValue("#fafafa");
   await expect(bg).toHaveClass(/is-default/);
 
   // Выбор цвета снимает пометку дефолта.
@@ -4763,7 +4765,7 @@ test("настройки: сохранённый пресет переживае
   await page.goto("/");
   await page.getByRole("button", { name: "Настройки" }).click();
 
-  await page.locator("label.check", { hasText: "Акцент" }).first()
+  await page.locator("label.check", { hasText: "Действие" }).first()
     .locator("input.color-input")
     .evaluate((el: HTMLInputElement) => {
       el.value = "#abcdef";
@@ -5905,7 +5907,7 @@ test("доска: приоритет кромкой, контурный чип, 
 // поэтому тест держит обе половины: шапка одинаковая, а строки по-прежнему
 // упираются в 1200 и не растягиваются на широком экране.
 test("шапка задач: одна ширина в обоих режимах, при этом список остаётся узким", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize({ width: 1480, height: 900 });
   await withMock(page);
   await page.goto("/");
   await createTask(page, "задача для ширины");
@@ -5934,7 +5936,7 @@ test("шапка задач: одна ширина в обоих режимах,
   // Окно шире потолка Доски (1600). Правило .board-mode > * той же
   // специфичности, что и снятие потолка с шапки, поэтому порядок правил решает
   // исход: стоя выше, .board-mode возвращал шапке потолок 1600 и ширины снова
-  // расходились — тот же дефект, просто дальше по шкале. При 1440 этого не
+  // расходились — тот же дефект, просто дальше по шкале. При 1480 этого не
   // видно, окно туда не достаёт.
   await page.setViewportSize({ width: 2200, height: 900 });
   const wideList = await widthOf(".page-head");
@@ -6587,7 +6589,7 @@ test("язык: экран «Сегодня», палитра и уведомл�
 
   // --- Сегодня ---
   await page.getByRole("button", { name: "Today", exact: true }).click();
-  await expect(page.locator(".today-header h2")).toContainText("Today");
+  await expect(page.locator(".today-header h2")).toHaveText(/^\w+day, \w+ \d+$/);
   const todayText = await page.locator("main, .page, .content").first().innerText();
   expect(todayText).not.toMatch(/[а-яА-ЯёЁ]/);
 
@@ -7794,3 +7796,91 @@ test("состояние экранов: Корзина НЕ запоминае�
 
 
 
+
+// Новый дизайн: «Сегодня» с воронкой, режим ИИ на виду, шрифт вшит.
+test("«Сегодня»: воронка показывает блоки, просрочка выделена цветом времени", async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 11, 23, 14, 47));
+  const at = (day: number, h: number, m = 0) => new Date(2026, 11, day, h, m).toISOString();
+  const task = (id: string, title: string, extra: object) => ({
+    id, title, status: "Todo", priority: "Medium", category: "Work", tags: [], description: null,
+    deadline: null, recurrence: "None", hidden: false, project_id: null, scheduled_at: null,
+    scheduled_mins: null, sort_order: 1, subtasks: [], created_at: at(20, 9), updated_at: at(20, 9),
+    completed_at: null, ...extra,
+  });
+  await seedDb(page, {
+    tasks: [
+      task("b1", "ранний блок", { scheduled_at: at(23, 5, 30), scheduled_mins: 60 }),
+      task("b2", "ночной блок", { scheduled_at: at(23, 23), scheduled_mins: 180 }),
+      task("d1", "вчерашнее", { deadline: at(22, 12) }),
+      task("d2", "вечернее", { deadline: at(23, 18) }),
+    ],
+    notes: [], settings: { onboarding_complete: true },
+  });
+  await withMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Сегодня", exact: true }).click();
+
+  await expect(page.locator(".now-label")).toHaveText("14:47");
+  await expect(page.locator(".day-figures")).toContainText("9 ч 13 мин");
+  await expect(page.locator('.day-card path[fill-rule="evenodd"]')).toHaveCount(2);
+
+  // Сетка тянется под блоки: раньше блок до шести утра рисовался выше неё.
+  const grid = (await page.locator(".timeline").boundingBox())!;
+  for (const title of ["ранний блок", "ночной блок"]) {
+    const b = (await page.locator(".tl-block", { hasText: title }).boundingBox())!;
+    expect(b.y, `${title} выше сетки`).toBeGreaterThanOrEqual(grid.y);
+    expect(b.y + b.height, `${title} ниже сетки`).toBeLessThanOrEqual(grid.y + grid.height + 1);
+  }
+
+  const late = page.locator(".due-row", { hasText: "вчерашнее" }).locator(".due-time");
+  const later = page.locator(".due-row", { hasText: "вечернее" }).locator(".due-time");
+  await expect(late).toHaveText("вчера 12:00");
+  await expect(later).toHaveText("18:00");
+  const color = (l: typeof late) => l.evaluate(e => getComputedStyle(e).color);
+  expect(await color(late)).not.toBe(await color(later));
+});
+
+test("режим ИИ виден в панели, а смена темы из палитры не откатывает настройки", async ({ page }) => {
+  // Не seedDb: он засевает базу заново при каждой загрузке, а здесь важно,
+  // что останется после перезагрузки.
+  await withMock(page);
+  await page.goto("/");
+  await expect(page.locator(".ai-mode")).toHaveText("ИИ выключен");
+
+  await page.getByRole("button", { name: "Настройки" }).click();
+  await choosePreset(page, "Nord");
+  await page.getByRole("tab", { name: "ИИ", exact: true }).click();
+  await pickSetting(page, "Провайдер", "OpenAI");
+  await waitSettingsSaved(page);
+  await expect(page.locator(".ai-mode")).toHaveText("ИИ в облаке");
+
+  // App хранит свою копию настроек и пишет её целиком. Пока она не обновлялась,
+  // смена темы из палитры возвращала прежние цвета и прежнего провайдера.
+  await page.getByRole("button", { name: "Задачи", exact: true }).click();
+  await page.keyboard.press("Control+k");
+  await page.getByText("Сменить тему").click();
+  await page.waitForTimeout(300);
+  await page.reload();
+  await expect(page.locator(".ai-mode")).toHaveText("ИИ в облаке");
+});
+
+test("шрифт интерфейса вшит и загружается, включая казахские буквы", async ({ page }) => {
+  await withMock(page);
+  await page.goto("/");
+  const loaded = await page.evaluate(async () => {
+    const faces = await Promise.all(["Задачи", "Tasks", "қәғ"].map(s => document.fonts.load('400 13px "IBM Plex Sans"', s)));
+    return faces.map(f => f.length);
+  });
+  expect(loaded.every(n => n > 0), `гарнитуры: ${loaded}`).toBe(true);
+  expect(await page.evaluate(() => getComputedStyle(document.body).fontFamily)).toContain("IBM Plex Sans");
+});
+
+test("шапка задач помещается в одну строку при ширине 1280", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await withMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Задачи", exact: true }).click();
+  const title = (await page.locator(".page-head .page-title").boundingBox())!;
+  const add = (await page.getByRole("button", { name: "+ Новая", exact: true }).boundingBox())!;
+  expect(add.y, "кнопка «+ Новая» уехала на вторую строку").toBeLessThan(title.y + title.height);
+});

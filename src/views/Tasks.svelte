@@ -1538,7 +1538,7 @@
       <button class:active={viewMode === "list"} onclick={() => viewMode = "list"}>{t("Список")}</button>
       <button class:active={viewMode === "board"} onclick={() => viewMode = "board"}>{t("Доска")}</button>
     </div>
-    <span style="flex:1;"></span>
+    <span style="flex:1 0 0;"></span>
     <input
       bind:value={searchQuery}
       oninput={handleSearch}
@@ -2061,9 +2061,10 @@
 
   .task-error span { flex: 1; }
 
-  .head-search {
-    width: 200px;
-  }
+  /* Starts small and grows into the free space: a wrapping row breaks by the
+     starting size, before anything shrinks. The header must not wrap its main button onto a second line
+     while the search field sits there at full width. */
+  .head-search { flex: 1 1 120px; min-width: 0; max-width: 200px; }
 
   .active-toggle {
     background: var(--bg-hover);

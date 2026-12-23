@@ -705,7 +705,7 @@
     bottom: -3px;
     height: 2px;
     border-radius: 1px;
-    background: linear-gradient(90deg, var(--accent), var(--accent-secondary));
+    background: var(--text-primary);
   }
   /* Top-right corner, above the content and outside the flow: the window has
      three different layouts (task, note, pinned) and only one of them has a

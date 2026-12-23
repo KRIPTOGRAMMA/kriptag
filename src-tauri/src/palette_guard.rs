@@ -1,11 +1,8 @@
-// A guard over the two-accent palette (v0.9.94).
+// A guard over the stock palette.
 //
-// Both properties checked here are invisible at a glance and silently
-// reversible. The gradient rules in `.btn-primary` have existed since long
-// before the second accent had a value of its own: when `--accent-secondary`
-// equals `--accent`, `linear-gradient` composes a colour with itself and the
-// button renders as a flat fill — it looks deliberate, not broken. The same goes
-// for the neutrals: nobody notices #f5f5f5 creeping back in place of #f4f2f8.
+// The properties checked here are invisible at a glance and silently reversible:
+// nobody notices a neutral picking up a tint, or the colour of time drifting to
+// where 12px figures stop being readable.
 //
 // The check lives on the Rust side for the reason spelled out in
 // comments.test.ts: Vite runs stylesheets through its own pipeline, so
@@ -13,9 +10,7 @@
 // A vitest guard would have listed the path and scanned nothing. `include_str!`
 // reads the actual file, the same bridge i18n.rs and mock_guard.rs already use.
 //
-// What this does NOT check: that the two accents look good together, or that any
-// component actually uses the second one. Those are taste and wiring; this is
-// only the invariant that the palette has two distinct accents and no pure grey.
+// What this does NOT check is whether the result looks good. That is taste.
 
 #[cfg(test)]
 mod tests {
@@ -49,17 +44,22 @@ mod tests {
     }
 
     #[test]
-    fn second_accent_differs_from_the_first_in_both_themes() {
+    fn time_differs_from_the_action_in_both_themes() {
         for selector in [":root", ".dark"] {
             let block = theme_block(selector);
-            let accent = token(block, "accent");
-            let secondary = token(block, "accent-secondary");
             assert_ne!(
-                accent, secondary,
-                "{selector}: --accent-secondary равен --accent, \
-                 градиент .btn-primary вырождается в плоскую заливку"
+                token(block, "accent"),
+                token(block, "time"),
+                "{selector}: --time равен --accent, текущий момент и просрочка не выделяются"
             );
         }
+    }
+
+    // The interface is painted flat. app.css is read here because vitest gets an
+    // empty string for a stylesheet; components are covered by flatFill.test.ts.
+    #[test]
+    fn stylesheet_has_no_gradients() {
+        assert!(!CSS.contains("gradient("), "в app.css вернулся градиент");
     }
 
     // The frontend keeps its own copy of these defaults: an `<input type="color">`
@@ -95,7 +95,7 @@ mod tests {
         // color_* on the frontend, --* in the stylesheet.
         let pairs = [
             ("color_accent", "accent"),
-            ("color_accent_secondary", "accent-secondary"),
+            ("color_accent_secondary", "time"),
             ("color_bg", "bg-primary"),
             ("color_bg_secondary", "bg-secondary"),
             ("color_bg_hover", "bg-hover"),
@@ -118,6 +118,35 @@ mod tests {
         }
     }
 
+    // A neutral here is grey with a trace of the ink's blue. What this pins down is
+    // that no surface picks up a tint again: the content carries the colour.
+    #[test]
+    fn neutral_surfaces_stay_neutral() {
+        for selector in [":root", ".dark"] {
+            let block = theme_block(selector);
+            for name in ["bg-primary", "bg-secondary", "bg-card", "bg-hover", "border"] {
+                let value = token(block, name);
+                let h = value.trim_start_matches('#');
+                let ch: Vec<i32> = (0..3)
+                    .map(|i| i32::from_str_radix(&h[i * 2..i * 2 + 2], 16).expect("не hex"))
+                    .collect();
+                let spread = ch.iter().max().unwrap() - ch.iter().min().unwrap();
+                assert!(spread <= 4, "{selector}: --{name} = {value} — заметный оттенок");
+            }
+        }
+    }
+
+    #[test]
+    fn time_colour_reads_as_small_text() {
+        for selector in [":root", ".dark"] {
+            let block = theme_block(selector);
+            for ground in ["bg-primary", "bg-card"] {
+                let c = contrast(&token(block, "time"), &token(block, ground));
+                assert!(c >= 4.5, "{selector}: --time на --{ground} {c:.2}");
+            }
+        }
+    }
+
     // The engine draws the popup of a <select>, scrollbars and the date-picker
     // calendar itself, and it decides light or dark from color-scheme alone —
     // tokens have no say. Both themes must declare it, or those parts stay light
@@ -132,28 +161,6 @@ mod tests {
             let rest = &block[at + "color-scheme:".len()..];
             let end = rest.find(';').expect("color-scheme без точки с запятой");
             assert_eq!(rest[..end].trim(), expected, "{selector}: не та схема");
-        }
-    }
-
-    #[test]
-    fn neutral_surfaces_are_not_pure_grey() {
-        // A pure grey has R == G == B. The violet lean is what separates this
-        // palette from the default grey it grew out of, and it is one careless
-        // revert away from being lost.
-        fn is_pure_grey(hex: &str) -> bool {
-            let h = hex.trim_start_matches('#');
-            h.len() == 6 && h.is_char_boundary(2) && h[0..2] == h[2..4] && h[2..4] == h[4..6]
-        }
-
-        for selector in [":root", ".dark"] {
-            let block = theme_block(selector);
-            for name in ["bg-secondary", "bg-hover", "border"] {
-                let value = token(block, name);
-                assert!(
-                    !is_pure_grey(&value),
-                    "{selector}: --{name} = {value} — чистый серый"
-                );
-            }
         }
     }
 

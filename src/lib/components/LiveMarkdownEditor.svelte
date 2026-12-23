@@ -757,12 +757,11 @@
       borderRadius: "4px",
       fontSize: "0.9em",
     },
-    // The second accent: this is a jump between notes, not a control. Indigo
-    // inside body text would read as an ordinary interface link.
+    // Marked by the underline rather than by hue: --time is reserved for clocks.
     ".cm-wikilink": {
       textDecoration: "none",
-      borderBottom: "1px solid color-mix(in srgb, var(--accent-secondary) 45%, transparent)",
-      color: "var(--accent-secondary)",
+      borderBottom: "1px solid color-mix(in srgb, var(--accent) 45%, transparent)",
+      color: "var(--accent)",
       cursor: "pointer",
     },
     ".cm-wikilink.missing": {

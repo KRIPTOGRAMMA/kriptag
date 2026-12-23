@@ -162,6 +162,38 @@ describe("applyTheme", () => {
   });
 });
 
+describe("цвет времени", () => {
+  const time = () => document.documentElement.style.getPropertyValue("--time");
+
+  it("ничего не выбрано — действует цвет из таблицы стилей", () => {
+    applyTheme("dark", {});
+    expect(time()).toBe("");
+  });
+
+  it("выбранный цвет подгоняется под фон и снимается вместе с выбором", () => {
+    applyTheme("dark", { color_accent_secondary: "#c41e3a", color_bg: "#0a0a0a" });
+    expect(time()).toMatch(/^#[0-9a-f]{6}$/);
+    expect(time()).not.toBe("#c41e3a");
+    applyTheme("dark", {});
+    expect(time()).toBe("");
+  });
+
+  it("при системной теме пересчитывается, когда система её меняет", () => {
+    applyTheme("system", { color_accent_secondary: "#f97316" });
+    const light = time();
+    fireSystemThemeChange(true);
+    expect(time()).not.toBe(light);
+  });
+
+  it("свой фон без выбранных цветов получает акцент под фон, а не под режим", () => {
+    // The stock accent is the ink: off-white in the dark theme. Left alone, a light
+    // ground picked by hand would carry off-white buttons.
+    applyTheme("dark", { color_bg: "#fdf6e3" });
+    expect(document.documentElement.style.getPropertyValue("--accent")).toBe("#171717");
+    expect(document.documentElement.style.getPropertyValue("--on-accent")).toBe("#ffffff");
+  });
+});
+
 describe("applyCachedTheme", () => {
   it("восстанавливает режим и цвета из localStorage", () => {
     applyTheme("dark", { color_accent: "#ff0000" });

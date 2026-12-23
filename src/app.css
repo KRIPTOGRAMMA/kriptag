@@ -1,3 +1,5 @@
+@import "./fonts.css";
+
 /* The wordmark face. Subset to the seven letters of KRIPTAG, which is why it is
    876 bytes rather than the ~100 KB of the full family — it is a logo, not a text
    font, and nothing else in the app may use it.
@@ -24,28 +26,34 @@
        those stay light on a dark theme, however the tokens are set. */
     color-scheme: light;
 
-    --bg-primary: #ffffff;
-    /* The neutrals lean towards violet instead of pure grey. The shift is small
-       — visible only next to #f5f5f5 — but it takes the "default grey" feel off
-       the interface without competing with the five category colours. */
-    --bg-secondary: #f4f2f8;
+    /* Graphite: grey with a trace of blue, never a tint you could name. The
+       content — category dots, the day funnel — is what carries colour. */
+    --bg-primary: #fafafa;
+    --bg-secondary: #f1f1f2;
     --bg-card: #ffffff;
-    --bg-hover: #eae7f2;
-    --text-primary: #1a1a1a;
-    --text-secondary: #666666;
-    --border: #e2dfea;
-    --accent: #6366f1;
-    --accent-hover: #4f46e5;
-    /* The far end of the .btn-primary gradient. Kept distinct from --accent:
-       when the two are equal the gradient degenerates into a flat fill. */
-    --accent-secondary: #a855f7;
+    --bg-hover: #e6e6e8;
+    --text-primary: #171717;
+    --text-secondary: #55555a;
+    --border: #dededf;
+    /* The accent is the action: filled buttons, focus, the current choice. In the
+       stock theme it is the ink itself, so nothing competes with --time. */
+    --accent: #171717;
+    --accent-hover: #38383b;
+    /* Time and nothing else: the current moment, a running timer, what is
+       overdue. It is the only saturated colour in the chrome, which is what lets
+       it be noticed. Settings call it "Time"; the stored key is still
+       color_accent_secondary. */
+    --time: #c23a18;
     /* Text on top of the accent; recomputed from a custom accent by theme.ts. */
     --on-accent: #ffffff;
     --danger: #ef4444;
     --success: #22c55e;
-    --radius: 6px;
-    --radius-lg: 10px;
+    --radius: 8px;
+    --radius-lg: 14px;
 
+    --font-ui: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+    /* Figures that line up or tick: clocks, durations, counters. */
+    --font-mono: "IBM Plex Mono", ui-monospace, monospace;
 
     /* Categories — a validated palette (the slot order is fixed).
        cat-work was #2a78d6 until the solid chip arrived: filled with that blue,
@@ -68,17 +76,17 @@
 .dark {
     color-scheme: dark;
 
-    --bg-primary: #0f0f0f;
-    --bg-secondary: #191722;
-    --bg-card: #1c1a24;
-    --bg-hover: #242031;
-    --text-primary: #f5f5f5;
-    --text-secondary: #999999;
-    --border: #2f2b3c;
-    --accent: #6366f1;
-    --accent-hover: #818cf8;
-    --accent-secondary: #c084fc;
-    --on-accent: #ffffff;
+    --bg-primary: #141415;
+    --bg-secondary: #0f0f10;
+    --bg-card: #19191b;
+    --bg-hover: #232325;
+    --text-primary: #ededed;
+    --text-secondary: #a0a0a6;
+    --border: #2b2b2d;
+    --accent: #ededed;
+    --accent-hover: #ffffff;
+    --time: #ff7352;
+    --on-accent: #141415;
     --danger: #ef4444;
     --success: #22c55e;
 
@@ -107,7 +115,7 @@ html, body, #app {
 body {
     background-color: var(--bg-primary);
     color: var(--text-primary);
-    font-family: system-ui, -apple-system, sans-serif;
+    font-family: var(--font-ui);
     font-size: 13px;
     line-height: 1.5;
     overflow: hidden;
@@ -156,24 +164,17 @@ input:focus, select:focus, textarea:focus {
 }
 
 /* ===== Button variants ===== */
+/* One flat colour. It used to be a gradient between the two accents, and the
+   button had to drop its border so the gradient would not smear under it; a flat
+   fill has nothing to smear, so the border stays and the size matches the plain
+   button beside it without compensating padding. */
 .btn-primary {
-    background: linear-gradient(135deg, var(--accent), var(--accent-secondary));
+    background: var(--accent);
+    border-color: var(--accent);
     color: var(--on-accent);
-    /* No border at all, rather than a transparent one. The base rule sets
-       `border: 1px solid`, and a transparent border still occupies its 1px: with
-       the default background-clip: border-box the gradient is painted *under* that
-       ring, so its end colours smear along the edge and read as a seam around the
-       button. The other variants keep the transparent border on purpose — they
-       have no fill to smear, and the 1px keeps them the same size as the buttons
-       beside them.
-
-       The padding compensates so the button does not shrink by 2px in each axis
-       and stop lining up with its neighbours. */
-    border: none;
-    padding: 6px 13px;
     font-weight: 500;
 }
-.btn-primary:hover { background: linear-gradient(135deg, var(--accent-hover), var(--accent-secondary)); }
+.btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 
 .btn-ghost {
     background: transparent;
@@ -182,13 +183,6 @@ input:focus, select:focus, textarea:focus {
 .btn-ghost:hover { background: var(--bg-hover); }
 
 .btn-sm { padding: 2px 8px; font-size: 12px; }
-
-/* .btn-primary drops the border, so a small primary button would come out 2px
-   shorter and narrower than the plain .btn-sm beside it — measured at 18px against
-   20. The padding takes the missing pixel back on each side.
-   Declared after .btn-sm so it wins on `.btn-sm.btn-primary`, whichever order the
-   two classes appear in the markup. */
-.btn-sm.btn-primary { padding: 3px 9px; }
 
 .btn-icon {
     padding: 3px 6px;
@@ -210,17 +204,15 @@ input:focus, select:focus, textarea:focus {
 }
 
 .section-title {
-    font-size: 12px;
-    text-transform: uppercase;
-    letter-spacing: .05em;
+    font-size: 13px;
     color: var(--text-secondary);
-    font-weight: 600;
+    font-weight: 500;
     margin: 0 0 10px 0;
 }
 
 .page-title {
-    font-size: 18px;
-    font-weight: 700;
+    font-size: 20px;
+    font-weight: 500;
     margin: 0;
 }
 
@@ -278,7 +270,7 @@ input:focus, select:focus, textarea:focus {
 
 .tile .tile-n {
     font-size: 20px;
-    font-weight: 700;
+    font-weight: 500;
     line-height: 1.2;
     /* Counters change as the day goes on; without this the digits are
        proportional and the number jitters sideways on every update. */
@@ -286,10 +278,8 @@ input:focus, select:focus, textarea:focus {
 }
 
 .tile .tile-l {
-    font-size: 11px;
+    font-size: 12px;
     color: var(--text-secondary);
-    text-transform: uppercase;
-    letter-spacing: .04em;
 }
 
 /* Semantic, deliberately not the accent: recolouring the theme must not change
@@ -326,10 +316,8 @@ input:focus, select:focus, textarea:focus {
 }
 
 .field .label {
-    font-size: 11px;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: .04em;
+    font-size: 12px;
+    font-weight: 500;
     color: var(--text-secondary);
 }
 
@@ -390,20 +378,21 @@ input:focus, select:focus, textarea:focus {
     border-left: 1px solid var(--border);
 }
 
-/* Hover only on the unselected ones: on the active segment it would repaint the
-   fill with --bg-hover and briefly kill the accent. */
+/* Hover changes the text only: the fill belongs to the active segment. */
 .seg button:not(.active):hover {
-    background: var(--bg-hover);
+    background: transparent;
     color: var(--text-primary);
 }
 
+/* A surface step, not the accent: a toggle says where you are, and painting it
+   like a primary button made it compete with the actual action on the screen. */
 .seg button.active {
-    background: var(--accent);
-    color: var(--on-accent);
+    background: var(--bg-hover);
+    color: var(--text-primary);
     font-weight: 500;
 }
 
-/* The active segment borders the accent fill, so a separator at that joint is
+/* The active segment has its own fill, so a separator at that joint is
    redundant and reads as a notch in it. */
 .seg button.active + button,
 .seg button:has(+ .active) {
@@ -457,7 +446,7 @@ input:focus, select:focus, textarea:focus {
 .seg--underline button.active {
     background: transparent;
     color: var(--text-primary);
-    font-weight: 600;
+    font-weight: 500;
 }
 
 /* Sits on the container's own border, so the line reads as the tab claiming that
@@ -469,7 +458,7 @@ input:focus, select:focus, textarea:focus {
     right: 0;
     bottom: -1px;
     height: 2px;
-    background: linear-gradient(90deg, var(--accent), var(--accent-secondary));
+    background: var(--text-primary);
 }
 
 /* ===== Overlays and modals ===== */
@@ -494,8 +483,8 @@ input:focus, select:focus, textarea:focus {
 }
 
 kbd {
-    font-size: 10px;
-    font-family: inherit;
+    font-size: 11px;
+    font-family: var(--font-mono);
     color: var(--text-secondary);
     border: 1px solid var(--border);
     border-radius: 4px;

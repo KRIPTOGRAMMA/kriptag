@@ -127,13 +127,13 @@
 
      It stops short of the sidebar on the left: .brand sits at the very top there
      and the navigation right below it, and a strip over that column would eat
-     the first click on it. 176px is the sidebar's width (App.svelte). The height
+     the first click on it. 208px is the sidebar's width (App.svelte). The height
      is the bar's own 32px, and .content is already padded by exactly that much,
      so the strip covers reserved space only and no view loses its first row. */
   .drag-strip {
     position: absolute;
     top: 0;
-    left: 176px;
+    left: 208px;
     right: 0;
     height: 32px;
     pointer-events: auto;

@@ -25,9 +25,9 @@ const SOURCES = import.meta.glob("/src/**/*.svelte", {
 const DECLARED = new Set([
   "bg-primary", "bg-secondary", "bg-card", "bg-hover",
   "text-primary", "text-secondary", "border",
-  "accent", "accent-hover", "accent-secondary", "on-accent",
+  "accent", "accent-hover", "time", "on-accent",
   "danger", "success",
-  "radius", "radius-lg",
+  "radius", "radius-lg", "font-ui", "font-mono",
   "cat-work", "cat-study", "cat-home", "cat-health", "cat-other",
   "prio-low", "prio-medium", "prio-high", "prio-critical",
 ]);

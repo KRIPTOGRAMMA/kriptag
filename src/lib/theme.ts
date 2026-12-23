@@ -3,7 +3,8 @@
 // mirror the last applied value into localStorage and apply it synchronously at
 // startup.
 
-import { deriveSurfaces, onAccentText, isDarkColor } from "./surfaces";
+import { deriveSurfaces, onAccentText, isDarkColor, readableOn } from "./surfaces";
+import { colorSwatch } from "./colorDefaults";
 
 export type ThemeMode = "light" | "dark" | "system";
 
@@ -36,6 +37,7 @@ function lighten(hex: string, amount = 0.15): string {
 let mql: MediaQueryList | null = null;
 let mqlListener: ((e: MediaQueryListEvent) => void) | null = null;
 let currentMode: ThemeMode = "system";
+let currentColors: Partial<ThemeColors> = {};
 
 function applyDarkClass(mode: ThemeMode) {
   if (typeof document === "undefined") return;
@@ -50,22 +52,18 @@ function applyColors(colors: Partial<ThemeColors>) {
     if (value && value.trim()) root.style.setProperty(name, value.trim());
     else root.style.removeProperty(name);
   };
-  set("--accent", colors.color_accent);
-  if (colors.color_accent && colors.color_accent.trim()) {
-    root.style.setProperty("--accent-hover", lighten(colors.color_accent));
-  } else {
-    root.style.removeProperty("--accent-hover");
-  }
-  // The second accent: empty means equal to the first (the .btn-primary gradient degenerates into a solid colour).
-  set("--accent-secondary", colors.color_accent_secondary?.trim() ? colors.color_accent_secondary : colors.color_accent);
+  // With no accent chosen the stylesheet's own stands — it is the ink colour, off
+  // white on dark and near black on light. Under a custom ground it has to follow
+  // that ground rather than the mode, or a light ground picked by hand under the
+  // dark theme would carry off-white buttons.
+  const bg = colors.color_bg?.trim() ?? "";
+  const accent = colors.color_accent?.trim() || (bg ? colorSwatch("color_accent", "", isDarkColor(bg)) : "");
+  set("--accent", accent);
+  set("--accent-hover", accent && lighten(accent));
   // The text drawn ON the accent. Hardcoded #fff used to be legible only for a
   // dark accent: the pastel accents of the popular dark palettes gave white a
   // contrast around 2, so a filled button read as a smear.
-  if (colors.color_accent?.trim()) {
-    root.style.setProperty("--on-accent", onAccentText(colors.color_accent));
-  } else {
-    root.style.removeProperty("--on-accent");
-  }
+  set("--on-accent", accent && onAccentText(accent));
   set("--bg-primary", colors.color_bg);
 
   // The rest of the surface stack is derived from the background rather than set
@@ -107,12 +105,36 @@ function applyColors(colors: Partial<ThemeColors>) {
   override("--text-secondary", colors.color_text_secondary);
   override("--text-primary", colors.color_text);
   override("--border", colors.color_border);
+
+  applyTimeColor(colors);
+}
+
+// --time is drawn as small figures, so the chosen hue is pulled to a readable
+// contrast on the ground and the card actually in effect. With nothing chosen the
+// stylesheet default stands — unless the ground is custom: the default belongs to
+// the light or the dark theme, and a hand-picked dark ground under "light" would
+// get the dark red meant for white.
+function applyTimeColor(colors: Partial<ThemeColors>) {
+  const root = document.documentElement;
+  const bg = colors.color_bg?.trim() ?? "";
+  const own = colors.color_accent_secondary?.trim() ?? "";
+  if (!own && !bg) {
+    root.style.removeProperty("--time");
+    return;
+  }
+  const dark = bg ? isDarkColor(bg) : root.classList.contains("dark");
+  const surface = (key: "color_bg" | "color_bg_card") => colorSwatch(key, colors[key] ?? "", dark, bg);
+  root.style.setProperty(
+    "--time",
+    readableOn(colorSwatch("color_accent_secondary", own, dark), [surface("color_bg"), surface("color_bg_card")]),
+  );
 }
 
 // Applies the theme and caches it in localStorage. For "system" it subscribes to
 // system theme changes (reinstalling the listener so duplicates do not accumulate).
 export function applyTheme(mode: ThemeMode, colors: Partial<ThemeColors>) {
   currentMode = mode;
+  currentColors = colors;
   applyDarkClass(mode);
   applyColors(colors);
 
@@ -120,7 +142,8 @@ export function applyTheme(mode: ThemeMode, colors: Partial<ThemeColors>) {
     if (!mql) mql = window.matchMedia("(prefers-color-scheme: dark)");
     if (mqlListener) mql.removeEventListener("change", mqlListener);
     if (mode === "system") {
-      mqlListener = () => applyDarkClass(currentMode);
+      // The colours too: --time is fitted to the ground, and the ground just changed.
+      mqlListener = () => { applyDarkClass(currentMode); applyColors(currentColors); };
       mql.addEventListener("change", mqlListener);
     } else {
       mqlListener = null;

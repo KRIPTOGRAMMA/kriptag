@@ -10,7 +10,7 @@
 // So one colour is chosen and the rest are computed from it. The relationships
 // are then true by construction and cannot be broken by a careless pick.
 //
-// Direction depends on the base: on a light background surfaces step DOWN
+// Direction depends on the base: on a light background raised surfaces step DOWN
 // towards darker, on a dark one UP towards lighter. That is why a plain
 // lighten() does not work here — on white it would have nowhere to go.
 
@@ -70,12 +70,12 @@ function step(base: Rgb, amount: number, towardsLight: boolean): Rgb {
 // and the difference between a panel and a card is a hint, not a statement. The
 // border gets the largest step because it is a 1px line — the same shift that
 // reads as plenty on a filled area is barely visible on a hairline.
-const STEPS = {
-  bgSecondary: 0.06,
-  bgCard: 0.09,
-  bgHover: 0.14,
-  border: 0.2,
-};
+//
+// The second plane — the sidebar — goes DOWN on both grounds: the page is the lit
+// part of the window and the navigation sits behind it. On a dark ground it needs
+// a larger share, because there is far less room below than above.
+const DARK_STEPS = { second: 0.14, card: 0.05, hover: 0.12, border: 0.16 };
+const LIGHT_STEPS = { second: 0.03, hover: 0.08, border: 0.14 };
 
 // The card is the exception, and the stock light theme is why: there
 // --bg-secondary is #f4f2f8 while --bg-card is pure #ffffff. A card is a raised
@@ -102,12 +102,48 @@ export function onAccentText(hex: string): string {
   return withWhite >= withDark ? "#ffffff" : "#141414";
 }
 
-// White or near-black text, whichever contrasts better with the surface.
-function readableText(base: Rgb): { primary: string; secondary: string } {
-  const light = luminance(base) < 0.5;
-  return light
-    ? { primary: "#f5f5f5", secondary: "#a0a0a0" }
-    : { primary: "#1a1a1a", secondary: "#666666" };
+function contrast(a: Rgb, b: Rgb): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function mix(a: Rgb, b: Rgb, amount: number): Rgb {
+  return {
+    r: a.r + (b.r - a.r) * amount,
+    g: a.g + (b.g - a.g) * amount,
+    b: a.b + (b.b - a.b) * amount,
+  };
+}
+
+// Captions are the primary text faded into the ground until they are quiet, but
+// never past this contrast. They used to be one fixed grey for every dark ground,
+// which on a mid-dark one like Nord's came out at 3.8 on a card.
+const CAPTION_CONTRAST = 5.2;
+
+function captionText(primary: Rgb, base: Rgb, surfaces: Rgb[]): Rgb {
+  // Faded as far as 55%: beyond that a caption on pure black still passes the
+  // contrast but stops looking like text.
+  for (let k = 0.55; k > 0; k -= 0.01) {
+    const c = mix(primary, base, k);
+    if (surfaces.every(s => contrast(c, s) >= CAPTION_CONTRAST)) return c;
+  }
+  return primary;
+}
+
+// Pulls a colour towards white or black just far enough to read as small text on
+// every given surface, keeping its hue. Used for the time colour: it is drawn as
+// 12px figures, while a preset or a hand-picked value only promises a hue.
+export function readableOn(hex: string, surfaces: string[], min = 4.5): string {
+  const color = parseHex(hex);
+  const grounds = surfaces.map(parseHex).filter((s): s is Rgb => s !== null);
+  if (color === null || grounds.length === 0) return hex;
+  const up = luminance(grounds[0]) < 0.5;
+  for (let k = 0; k < 1; k += 0.02) {
+    // Checked after rounding to hex, the way it will be painted.
+    const c = parseHex(toHex(step(color, k, up)))!;
+    if (grounds.every(s => contrast(c, s) >= min)) return toHex(c);
+  }
+  return up ? "#ffffff" : "#000000";
 }
 
 // Derives every surface from the background. Returns null for anything that is
@@ -116,19 +152,23 @@ export function deriveSurfaces(bg: string): Surfaces | null {
   const base = parseHex(bg);
   if (base === null) return null;
 
-  // On a dark background the stack climbs towards light, on a light one it
-  // descends towards dark. Both directions stay inside the same hue.
+  // On a dark background raised surfaces climb towards light, on a light one they
+  // descend towards dark. Both directions stay inside the same hue.
   const up = luminance(base) < 0.5;
-  const text = readableText(base);
+  const steps = up ? DARK_STEPS : LIGHT_STEPS;
+  const primary = parseHex(up ? "#f5f5f5" : "#1a1a1a")!;
+
+  const second = step(base, steps.second, false);
+  // On a dark background the card rides the same ladder as everything else; on
+  // a light one it goes the other way, towards white. See CARD_STEP_ON_LIGHT.
+  const card = up ? step(base, DARK_STEPS.card, true) : step(base, CARD_STEP_ON_LIGHT, true);
 
   return {
-    bgSecondary: toHex(step(base, STEPS.bgSecondary, up)),
-    // On a dark background the card rides the same ladder as everything else; on
-    // a light one it goes the other way, towards white. See CARD_STEP_ON_LIGHT.
-    bgCard: toHex(up ? step(base, STEPS.bgCard, true) : step(base, CARD_STEP_ON_LIGHT, true)),
-    bgHover: toHex(step(base, STEPS.bgHover, up)),
-    border: toHex(step(base, STEPS.border, up)),
-    textPrimary: text.primary,
-    textSecondary: text.secondary,
+    bgSecondary: toHex(second),
+    bgCard: toHex(card),
+    bgHover: toHex(step(base, steps.hover, up)),
+    border: toHex(step(base, steps.border, up)),
+    textPrimary: toHex(primary),
+    textSecondary: toHex(captionText(primary, base, [base, card, second])),
   };
 }

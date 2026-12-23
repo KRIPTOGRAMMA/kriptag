@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { deriveSurfaces, parseHex, luminance, isDarkColor, onAccentText } from "./surfaces";
+import { deriveSurfaces, parseHex, luminance, isDarkColor, onAccentText, readableOn } from "./surfaces";
 
 describe("deriveSurfaces", () => {
   it("не-цвет даёт null — вызывающий откатывается к дефолтам таблицы стилей", () => {
@@ -8,12 +8,14 @@ describe("deriveSurfaces", () => {
     expect(deriveSurfaces("rgb(1,2,3)")).toBeNull();
   });
 
-  it("на тёмном фоне поверхности светлее фона", () => {
+  it("на тёмном фоне поднятые поверхности светлее фона, второй план темнее", () => {
     const s = deriveSurfaces("#101010")!;
     const base = luminance(parseHex("#101010")!);
-    for (const v of [s.bgSecondary, s.bgCard, s.bgHover, s.border]) {
+    for (const v of [s.bgCard, s.bgHover, s.border]) {
       expect(luminance(parseHex(v)!)).toBeGreaterThan(base);
     }
+    // The sidebar sits behind the page, on a dark ground as much as on a light one.
+    expect(luminance(parseHex(s.bgSecondary)!)).toBeLessThan(base);
   });
 
   it("на светлом фоне подложки темнее фона", () => {
@@ -41,11 +43,10 @@ describe("deriveSurfaces", () => {
 
   it("на тёмном фоне поверхности идут по возрастанию отступа", () => {
     // The relationship the four independent settings could not express: a card
-    // sits above a panel, hover above a card, and the border further still.
+    // sits above the page, hover above a card, and the border further still.
     const s = deriveSurfaces("#7a1520")!;
     const base = luminance(parseHex("#7a1520")!);
     const d = (hex: string) => Math.abs(luminance(parseHex(hex)!) - base);
-    expect(d(s.bgSecondary)).toBeLessThan(d(s.bgCard));
     expect(d(s.bgCard)).toBeLessThan(d(s.bgHover));
     expect(d(s.bgHover)).toBeLessThan(d(s.border));
   });
@@ -76,6 +77,31 @@ describe("deriveSurfaces", () => {
         }
       }
     }
+  });
+});
+
+describe("readableOn", () => {
+  const contrast = (a: string, b: string) => {
+    const [x, y] = [luminance(parseHex(a)!), luminance(parseHex(b)!)].sort((p, q) => q - p);
+    return (x + 0.05) / (y + 0.05);
+  };
+
+  it("читаемый цвет не трогает", () => {
+    expect(readableOn("#ff7352", ["#141415", "#19191b"])).toBe("#ff7352");
+  });
+
+  it("нечитаемый подтягивает до порога на каждой поверхности", () => {
+    // Silver's dark red on near black, and an orange meant for dark on white.
+    for (const [c, grounds] of [["#c41e3a", ["#0a0a0a", "#161616"]], ["#ff7352", ["#fafafa", "#ffffff"]]] as const) {
+      const out = readableOn(c, [...grounds]);
+      expect(out).not.toBe(c);
+      for (const g of grounds) expect(contrast(out, g), `${out} на ${g}`).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("мусор возвращает как есть", () => {
+    expect(readableOn("не цвет", ["#000000"])).toBe("не цвет");
+    expect(readableOn("#123456", [])).toBe("#123456");
   });
 });
 

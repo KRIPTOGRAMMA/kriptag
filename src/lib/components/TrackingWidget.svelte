@@ -42,44 +42,47 @@
 
 {#if session}
   <div class="track card">
-    <span class="track-label"><Icon name="play" size={12} /> {session.title}</span>
-    <span class="track-time">{elapsedLabel}</span>
-    <div class="track-actions">
-      <button class="btn-icon" title={t("Остановить трекинг")} onclick={stop}><Icon name="stop" /></button>
+    <Icon name="play" size={16} />
+    <div class="track-text">
+      <div class="track-label" title={session.title}>{session.title}</div>
+      <div class="track-time">{elapsedLabel}</div>
     </div>
+    <button class="btn-icon track-stop" title={t("Остановить трекинг")} aria-label={t("Остановить трекинг")} onclick={stop}><Icon name="stop" /></button>
   </div>
 {/if}
 
 <style>
   .track {
     display: flex;
-    flex-direction: column;
     align-items: center;
-    gap: 2px;
-    padding: 8px 6px;
-    margin: 0 8px 8px;
-    font-size: 12px;
-    background: color-mix(in srgb, var(--accent) 8%, var(--bg-primary));
-    border-color: var(--accent);
+    gap: 10px;
+    padding: 8px 10px;
+    margin-bottom: 6px;
+    border-radius: var(--radius);
+  }
+
+  .track-text {
+    flex: 1;
+    min-width: 0;
   }
 
   .track-label {
-    font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    max-width: 100%;
   }
 
   .track-time {
-    font-variant-numeric: tabular-nums;
-    font-size: 18px;
-    color: var(--accent);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--time);
   }
 
-  .track-actions {
-    display: flex;
-    gap: 4px;
-    margin-top: 2px;
+  .track-stop {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    flex-shrink: 0;
+    background: var(--bg-hover);
   }
 </style>

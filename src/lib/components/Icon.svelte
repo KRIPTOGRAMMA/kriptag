@@ -22,6 +22,7 @@
     flag:     "M4 21V3 M4 4h12l-2 4 2 4H4",
     target:   "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20Z M12 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12Z M12 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z",
     lock:     "M5 11h14a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Z M8 11V7a4 4 0 0 1 8 0v4",
+    cloud:    "M7 18a4.5 4.5 0 0 1-.5-8.97 6 6 0 0 1 11.6 1.5A3.8 3.8 0 0 1 17.5 18Z",
     alert:    "M12 3 2 20h20Z M12 9v5 M12 17h.01",
     pin:      "M9 4h6 M10 4v5.5L6 14v2h5v6l1 2 1-2v-6h5v-2l-4-4.5V4",
     expand:   "M8 3H5a2 2 0 0 0-2 2v3 M16 3h3a2 2 0 0 1 2 2v3 M21 16v3a2 2 0 0 1-2 2h-3 M3 16v3a2 2 0 0 0 2 2h3",
@@ -57,7 +58,7 @@
 </script>
 
 <svg viewBox="0 0 24 24" width={size} height={size} fill="none"
-  stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"
+  stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"
   style="vertical-align:-0.125em;flex-shrink:0;">
   <path d={PATHS[name] ?? ""} />
 </svg>

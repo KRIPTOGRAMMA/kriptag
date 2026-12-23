@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { deriveSurfaces, luminance, parseHex, onAccentText } from "./surfaces";
+import { deriveSurfaces, luminance, parseHex, onAccentText, readableOn } from "./surfaces";
 
 // The guard over the built-in presets.
 //
@@ -35,23 +35,24 @@ function parsePresets(src: string): Preset[] {
   const body = block.slice(0, end);
 
   const out: Preset[] = [];
-  const row = /\{\s*name:\s*(?:t\()?"([^"]+)"\)?,\s*accent:\s*"([^"]+)",\s*accentSecondary:\s*"([^"]+)"(?:,\s*bg:\s*"([^"]+)")?\s*\}/g;
+  const row = /\{\s*name:\s*(?:t\()?"([^"]+)"\)?,\s*accent:\s*"([^"]*)",\s*accentSecondary:\s*"([^"]*)"(?:,\s*bg:\s*"([^"]*)")?\s*\}/g;
   for (const m of body.matchAll(row)) {
     out.push({ name: m[1], accent: m[2], accentSecondary: m[3], bg: m[4] });
   }
   return out;
 }
 
-const PRESETS = parsePresets(SOURCE);
+const ALL = parsePresets(SOURCE);
+// The stock preset stores nothing at all; its colours live in app.css and are
+// covered by palette_guard.rs.
+const PRESETS = ALL.filter(p => p.accent);
 
 function contrast(a: string, b: string): number {
   const [x, y] = [luminance(parseHex(a)!), luminance(parseHex(b)!)].sort((p, q) => q - p);
   return (x + 0.05) / (y + 0.05);
 }
 
-// WCAG AA for interface elements and large text.
-const MIN = 3.0;
-// The same for an accent that has to read as a small label on a surface.
+// WCAG AA for small text.
 const MIN_TEXT = 4.5;
 
 describe("пресеты тем", () => {
@@ -59,6 +60,7 @@ describe("пресеты тем", () => {
     // A broken pattern would silently check nothing.
     expect(PRESETS.length).toBeGreaterThanOrEqual(7);
     expect(PRESETS.map(p => p.name)).toContain("Ember");
+    expect(ALL.length - PRESETS.length, "набор без цветов ровно один, стандартный").toBe(1);
   });
 
   it("акцент читается и на фоне, и на карточке", () => {
@@ -74,14 +76,19 @@ describe("пресеты тем", () => {
     expect(bad).toEqual([]);
   });
 
-  it("второй акцент отличим от первого и виден на фоне", () => {
+  it("цвет времени читается и не путается с цветом действия", () => {
     const bad: string[] = [];
     for (const p of PRESETS) {
-      // A degenerate pair turns the .btn-primary gradient into a flat fill.
-      if (p.accent === p.accentSecondary) bad.push(`${p.name}: доп. акцент равен основному`);
       if (!p.bg) continue;
-      const onBg = contrast(p.accentSecondary, p.bg);
-      if (onBg < MIN) bad.push(`${p.name}: доп. акцент на фоне ${onBg.toFixed(2)}`);
+      const s = deriveSurfaces(p.bg)!;
+      // As painted: theme.ts fits the hue to the ground before using it.
+      const time = readableOn(p.accentSecondary, [p.bg, s.bgCard]);
+      for (const g of [p.bg, s.bgCard]) {
+        if (contrast(time, g) < MIN_TEXT) bad.push(`${p.name}: время ${contrast(time, g).toFixed(2)}`);
+      }
+      const [a, b] = [parseHex(p.accent)!, parseHex(time)!];
+      const distance = Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b);
+      if (distance < 60) bad.push(`${p.name}: время почти как действие (${distance.toFixed(0)})`);
     }
     expect(bad).toEqual([]);
   });
@@ -101,7 +108,7 @@ describe("пресеты тем", () => {
       if (!p.bg) continue;
       const s = deriveSurfaces(p.bg)!;
       const c = contrast(s.textSecondary, s.bgCard);
-      if (c < MIN) bad.push(`${p.name}: подписи на карточке ${c.toFixed(2)}`);
+      if (c < MIN_TEXT) bad.push(`${p.name}: подписи на карточке ${c.toFixed(2)}`);
     }
     expect(bad).toEqual([]);
   });

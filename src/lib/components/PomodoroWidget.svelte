@@ -5,6 +5,11 @@
 
   import { t } from "../i18n.svelte";
   import { duration } from "../datetime";
+  // `prominent` is the version on "Today": there starting a pomodoro is the main
+  // action of the screen, in the sidebar it is one row among others.
+  let { prominent = false }: { prominent?: boolean } = $props();
+  let workMins: number | null = $state(null);
+
   // Polled once a second: the state lives in the DB (settings) and is written by a
   // loop on the backend at every phase change; here we merely reflect it.
   let phase = $state<"work" | "break" | "paused" | "off">("off");
@@ -27,6 +32,7 @@
 
   onMount(() => {
     poll();
+    api.getSettings().then(s => workMins = s.pomodoro_work_mins).catch(() => {});
     pollTimer = setInterval(poll, 3000);
     tickTimer = setInterval(() => { now = new Date(); }, 1000);
   });
@@ -70,12 +76,14 @@
        filled rectangle around a transparent .btn-icon, so the card read as the
        button and the real control was the small invisible thing inside it —
        clicking the obvious target did nothing. -->
-  <button class="pomo-start btn btn-sm" title={t("Начать помидор")} onclick={start}>
-    <Icon name="play" /> <span>{t("Помидор")}</span>
+  <button class="pomo-start" class:btn-primary={prominent} class:prominent title={t("Начать помидор")} onclick={start}>
+    <Icon name={prominent ? "play" : "timer"} size={16} />
+    <span>{prominent ? t("Начать помидор") : t("Помидор")}</span>
+    {#if workMins}<span class="pomo-mins">{duration(workMins * 60, true)}</span>{/if}
   </button>
 {:else}
   <div class="pomo card">
-    <span class="pomo-label"><Icon name={phaseIcon} /> {phaseLabel}</span>
+    <span class="pomo-label"><Icon name={phaseIcon} size={16} /> {phaseLabel}</span>
     {#if phase !== "paused"}
       <span class="pomo-time">{remainingLabel}</span>
     {/if}
@@ -92,39 +100,69 @@
 <style>
   .pomo {
     display: flex;
-    flex-direction: column;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 2px;
-    padding: 8px 6px;
-    margin: 0 8px 8px;
-    font-size: 12px;
+    gap: 8px;
+    padding: 8px 10px;
+    margin-bottom: 6px;
+    border-radius: var(--radius);
   }
 
   .pomo-label {
-    font-weight: 600;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 10px;
   }
 
   .pomo-time {
-    font-variant-numeric: tabular-nums;
-    font-size: 18px;
-    color: var(--accent);
+    font-family: var(--font-mono);
+    font-weight: 500;
+    color: var(--time);
   }
 
   .pomo-actions {
+    flex-basis: 100%;
     display: flex;
     gap: 4px;
-    margin-top: 2px;
   }
 
-  /* Same box as the running widget occupies, so starting a pomodoro does not
-     make the sidebar jump. The margin matches .pomo above. */
+  .pomo-actions button {
+    flex: 1;
+    height: 28px;
+    background: var(--bg-hover);
+  }
+
+  /* The same row as the navigation above it. */
   .pomo-start {
     display: flex;
     align-items: center;
-    justify-content: center;
-    gap: 6px;
-    width: calc(100% - 16px);
-    margin: 0 8px 8px;
+    gap: 10px;
+    width: 100%;
+    height: 32px;
+    padding: 0 10px;
+    text-align: left;
+  }
+
+  .pomo-start:not(.prominent) {
+    border-color: transparent;
+    background: transparent;
+    color: var(--text-secondary);
+  }
+
+  .pomo-start:not(.prominent):hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .pomo-start.prominent {
+    height: 40px;
+    padding: 0 16px;
+  }
+
+  .pomo-mins {
+    margin-left: auto;
+    font-family: var(--font-mono);
     font-size: 12px;
   }
 </style>

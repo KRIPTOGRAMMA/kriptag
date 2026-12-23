@@ -3,19 +3,18 @@
   import { taskStore } from "../lib/stores/tasks.svelte";
   import { categoryStore } from "../lib/stores/categories.svelte";
   import PomodoroWidget from "../lib/components/PomodoroWidget.svelte";
-  import Icon from "../lib/components/Icon.svelte";
+  import DayFunnel from "../lib/components/DayFunnel.svelte";
   import TaskOpener from "../lib/components/TaskOpener.svelte";
   import type { Task } from "../lib/types";
 
   // `t` is taken here by a local variable, so the translation helper is imported as `tr`.
   import { t as tr, i18n } from "../lib/i18n.svelte";
   import { hhmm, pad2, localeTag } from "../lib/datetime";
+  import { daySpan, type Span } from "../lib/dayFunnel";
   // A task opens right here, without leaving for the Tasks screen
   let openTaskId = $state<string | null>(null);
 
   const HOUR_H = 48; // px per hour: tighter than the Calendar's week grid but enough for a block's 2 lines
-  const DAY_START_H = 6;
-  const DAY_END_H = 24;
 
   let now = $state(new Date());
   onMount(() => {
@@ -38,17 +37,31 @@
       .sort((a, b) => a.scheduled_at!.localeCompare(b.scheduled_at!))
   );
 
+  // The timeline shows working hours and stretches to whatever the day holds: a
+  // fixed 6-to-midnight grid pushed the first block below the fold, while a block
+  // before 6 was drawn above the grid, off the screen.
+  const DEFAULT_START_H = 8;
+  const DEFAULT_END_H = 21;
+  const nowHour = $derived(now.getHours() + now.getMinutes() / 60);
+  function hourOf(iso: string): number {
+    const d = new Date(iso);
+    return d.getHours() + d.getMinutes() / 60;
+  }
+  const dayStart = $derived(Math.floor(Math.min(DEFAULT_START_H, nowHour, ...todayBlocks.map(b => hourOf(b.scheduled_at!)))));
+  const dayEnd = $derived(Math.min(24, Math.ceil(Math.max(
+    DEFAULT_END_H, nowHour, ...todayBlocks.map(b => hourOf(b.scheduled_at!) + (b.scheduled_mins ?? 60) / 60),
+  ))));
+
   function blockTop(t: Task): number {
-    const d = new Date(t.scheduled_at!);
-    const mins = (d.getHours() - DAY_START_H) * 60 + d.getMinutes();
-    return (mins / 60) * HOUR_H;
+    return (hourOf(t.scheduled_at!) - dayStart) * HOUR_H;
   }
   function blockHeight(t: Task): number {
-    return Math.max(((t.scheduled_mins ?? 60) / 60) * HOUR_H, 22);
+    // Cut at the bottom of the grid: a block running past midnight ends there.
+    const hours = Math.min((t.scheduled_mins ?? 60) / 60, dayEnd - hourOf(t.scheduled_at!));
+    return Math.max(hours * HOUR_H, 24);
   }
-  // Below 34px the time and the title do not fit one above the other, so we show them on one line.
-  function blockCompact(t: Task): boolean {
-    return blockHeight(t) < 34;
+  function blockPast(t: Task): boolean {
+    return new Date(t.scheduled_at!).getTime() + (t.scheduled_mins ?? 60) * 60_000 <= now.getTime();
   }
   function blockRange(t: Task): string {
     const start = new Date(t.scheduled_at!);
@@ -56,24 +69,35 @@
     return `${hhmm(start)}–${hhmm(end)}`;
   }
 
-  const nowLineTop = $derived.by(() => {
-    const mins = (now.getHours() - DAY_START_H) * 60 + now.getMinutes();
-    return (mins / 60) * HOUR_H;
+  const hours = $derived(Array.from({ length: dayEnd - dayStart + 1 }, (_, i) => dayStart + i));
+
+  const funnelBlocks = $derived.by(() => {
+    const out: (Span & { color: string })[] = [];
+    for (const b of todayBlocks) {
+      const span = daySpan(new Date(b.scheduled_at!), b.scheduled_mins ?? 60);
+      if (span) out.push({ ...span, color: categoryStore.color(b.category) });
+    }
+    return out;
   });
-  const showNowLine = $derived(now.getHours() >= DAY_START_H && now.getHours() < DAY_END_H);
 
-  const hours = Array.from({ length: DAY_END_H - DAY_START_H }, (_, i) => DAY_START_H + i);
+  const leftToday = $derived.by(() => {
+    const mins = 24 * 60 - (now.getHours() * 60 + now.getMinutes());
+    const h = Math.floor(mins / 60), m = mins % 60;
+    return h > 0 ? tr("{h} ч {m} мин", { h, m }) : tr("{n} мин", { n: m });
+  });
 
-  // A compact deadline in the same format as Tasks.svelte::deadlineInfo.
-  function deadlineInfo(iso: string): { label: string; overdue: boolean } {
+  // When it was due, in as few characters as the row has. That it is late is said
+  // by the colour and, for those who do not see it, by the tooltip.
+  function deadlineInfo(iso: string): { label: string; hint: string; overdue: boolean } {
     const d = new Date(iso);
     const startOfDay = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-    const dayDiff = Math.round((startOfDay(d) - startOfDay(now)) / 864e5);
-    if (d.getTime() < now.getTime()) {
-      return { label: dayDiff === 0 ? tr("просрочено") : tr("просрочено {n} дн", { n: -dayDiff }), overdue: true };
-    }
-    if (dayDiff === 0) return { label: tr("сегодня {time}", { time: d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) }), overdue: false };
-    return { label: "", overdue: false };
+    const daysAgo = Math.round((startOfDay(now) - startOfDay(d)) / 864e5);
+    const overdue = d.getTime() < now.getTime();
+    const label = daysAgo === 0 ? hhmm(d)
+      : daysAgo === 1 ? tr("вчера {time}", { time: hhmm(d) })
+      : d.toLocaleDateString(localeTag(i18n.lang), { day: "numeric", month: "short" });
+    const hint = !overdue ? "" : daysAgo === 0 ? tr("просрочено") : tr("просрочено {n} дн", { n: daysAgo });
+    return { label, hint, overdue };
   }
 
   // Deadlines today plus overdue ones: not time blocks but a separate task list.
@@ -102,7 +126,7 @@
   const dayProgress = $derived.by(() => {
     const total = todayRelevant.length;
     const done = todayRelevant.filter(t => t.status === "Done").length;
-    return { total, done, pct: total > 0 ? Math.round((done / total) * 100) : 0 };
+    return { total, done };
   });
 
   async function completeTask(id: string) {
@@ -112,56 +136,56 @@
 
 <div class="today-view">
   <header class="today-header">
-    <h2>
-      {tr("Сегодня")}
-      <span class="muted today-date">{now.toLocaleDateString(localeTag(i18n.lang), { weekday: "long", day: "numeric", month: "long" })}</span>
-    </h2>
-    {#if dayProgress.total > 0}
-      <div class="day-progress" title={tr("{done} из {total} выполнено", { done: dayProgress.done, total: dayProgress.total })}>
-        <div class="day-progress-track"><div class="day-progress-fill" style="width:{dayProgress.pct}%"></div></div>
-        <span class="muted">{dayProgress.done}/{dayProgress.total}</span>
-      </div>
-    {/if}
+    <h2 class="today-date">{now.toLocaleDateString(localeTag(i18n.lang), { weekday: "long", day: "numeric", month: "long" })}</h2>
+    <span class="muted">{tr("Блоки: {blocks}, дедлайны: {due}", { blocks: todayBlocks.length, due: dueTasks.length })}</span>
   </header>
 
   <div class="today-body">
-    <section class="today-col today-timeline-col">
-      <h3 class="col-title"><Icon name="calendar" size={13} /> {tr("Блоки на сегодня")}</h3>
+    <section class="today-timeline-col">
+      <h3 class="section-title">{tr("Блоки на сегодня")}</h3>
       {#if todayBlocks.length === 0}
         <p class="muted empty-hint">{tr("На сегодня блоков не запланировано.")}</p>
       {:else}
-        <div class="timeline" style="height:{(DAY_END_H - DAY_START_H) * HOUR_H}px">
+        <div class="timeline" style="height:{(dayEnd - dayStart) * HOUR_H + 24}px">
           {#each hours as h}
-            <div class="hour-line" style="top:{(h - DAY_START_H) * HOUR_H}px">
+            <div class="hour-line" style="top:{(h - dayStart) * HOUR_H}px">
               <span class="hour-label">{pad2(h)}:00</span>
             </div>
           {/each}
-          {#if showNowLine}
-            <div class="now-line" style="top:{nowLineTop}px"></div>
-          {/if}
           {#each todayBlocks as t (t.id)}
             <button
               class="tl-block"
-              class:compact={blockCompact(t)}
+              class:past={blockPast(t)}
+              class:short={blockHeight(t) < 34}
               style="top:{blockTop(t)}px; height:{blockHeight(t)}px;"
               onclick={() => openTaskId = t.id}
               title="{blockRange(t)} — {t.title}"
             >
-              <span class="tl-block-time">{blockRange(t)}</span>
+              <span class="cat-dot" style="background:{categoryStore.color(t.category)}"></span>
               <span class="tl-block-title">{t.title}</span>
+              <span class="tl-block-time">{blockRange(t)}</span>
             </button>
           {/each}
+          <div class="now-line" style="top:{(nowHour - dayStart) * HOUR_H}px"><span>{hhmm(now)}</span></div>
         </div>
       {/if}
     </section>
 
-    <section class="today-col today-side-col">
-      <!-- No .side-card here: PomodoroWidget brings its own .card, and nesting
-           the two drew a border inside a border with doubled padding. -->
-      <PomodoroWidget />
+    <section class="today-side-col">
+      <div class="card day-card">
+        <DayFunnel blocks={funnelBlocks} {now} />
+        <div class="day-figures">
+          <div><strong>{leftToday}</strong><span class="muted">{tr("до конца дня")}</span></div>
+          {#if dayProgress.total > 0}
+            <div class="day-progress"><strong>{tr("{done} из {total}", dayProgress)}</strong><span class="muted">{tr("выполнено")}</span></div>
+          {/if}
+        </div>
+      </div>
 
-      <div class="side-card">
-        <h3 class="col-title"><Icon name="flag" size={13} /> {tr("Дедлайны сегодня и просрочка")}</h3>
+      <PomodoroWidget prominent />
+
+      <div>
+        <h3 class="section-title">{tr("Дедлайны и просрочка")}</h3>
         {#if dueTasks.length === 0}
           <p class="muted empty-hint">{tr("Ничего срочного.")}</p>
         {:else}
@@ -176,11 +200,10 @@
                   aria-label={tr("Выполнить задачу")}
                 ></button>
                 <button class="due-main" onclick={() => openTaskId = t.id}>
-                  <span class="prio-dot" style="--prio: var(--prio-{t.priority.toLowerCase()});"></span>
                   <span class="due-title">{t.title}</span>
+                  <span class="due-cat"><span class="cat-dot" style="background:{categoryStore.color(t.category)}"></span>{categoryStore.name(t.category)}</span>
                 </button>
-                <span class="chip chip-cat" style="--cat: {categoryStore.color(t.category)}">{categoryStore.name(t.category)}</span>
-                <span class="chip" class:chip-danger={dl.overdue}>{dl.label}</span>
+                <span class="due-time" class:overdue={dl.overdue} title={dl.hint}>{dl.label}</span>
               </li>
             {/each}
           </ul>
@@ -199,12 +222,11 @@
      it run to 1900px would put it out of step with the view it mirrors. The
      padding stays outside the limit so the content is centred, not the padding. */
   .today-view {
-    padding: 20px 24px;
-    height: 100%;
-    overflow-y: auto;
+    padding: 12px;
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 24px;
+    container-type: inline-size;
   }
 
   .today-view > * {
@@ -215,107 +237,60 @@
 
   .today-header {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 10px;
-  }
-
-  .today-header h2 {
-    margin: 0;
-    display: flex;
     align-items: baseline;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 4px 12px;
   }
 
   .today-date {
-    font-size: 13px;
-    font-weight: 400;
-    text-transform: capitalize;
+    margin: 0;
+    font-size: 26px;
+    line-height: 32px;
+    font-weight: 500;
+    letter-spacing: -.01em;
   }
 
-  .day-progress {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 12px;
-  }
-
-  .day-progress-track {
-    width: 140px;
-    height: 6px;
-    border-radius: 3px;
-    background: var(--bg-secondary);
-    overflow: hidden;
-  }
-
-  .day-progress-fill {
-    height: 100%;
-    background: var(--accent);
-    border-radius: 3px;
-    transition: width 0.3s ease;
-  }
+  /* "среда, 23 декабря" opens the line, so it takes a capital — the first letter
+     only: text-transform: capitalize would also do it to the month. */
+  .today-date::first-letter { text-transform: uppercase; }
 
   .today-body {
-    display: flex;
-    gap: 20px;
-    flex: 1;
-    min-height: 0;
-    align-items: flex-start;
-  }
-
-  .today-col {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .today-timeline-col {
-    flex: 1;
-    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(228px, 36%, 380px);
+    gap: 24px 28px;
+    align-items: start;
   }
 
   .today-side-col {
-    width: 280px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    min-width: 0;
+  }
+
+  /* Too narrow for two columns: the short column first, or the deadlines would
+     end up below a whole day of timeline. */
+  @container (max-width: 520px) {
+    .today-body { grid-template-columns: minmax(0, 1fr); }
+    .today-side-col { order: -1; }
+  }
+
+  /* In the default 800px window a block is 220px wide. Its hours are readable off
+     the grid and in the tooltip; its name is not readable off anything. */
+  @container (max-width: 640px) {
+    .tl-block-time { display: none; }
+  }
+
+  .empty-hint { margin: 0; }
+
+  .cat-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
     flex-shrink: 0;
   }
 
-  /* The pomodoro start button is taller here than in the sidebar: this column is
-     280px wide and its neighbours are .side-card blocks with 10px/12px padding,
-     so the sidebar's compact height read as undersized next to them. Scoped to
-     Today via :global because the button lives inside PomodoroWidget, which is
-     shared with the sidebar and must stay compact there. */
-  .today-side-col :global(.pomo-start) {
-    padding-top: 7px;
-    padding-bottom: 7px;
-  }
-
-  .side-card {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 10px 12px;
-  }
-
-  .col-title {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 13px;
-    margin: 0 0 4px 0;
-    color: var(--text-secondary);
-  }
-
-  .empty-hint {
-    font-size: 12px;
-    margin: 0;
-  }
-
-  .timeline {
-    position: relative;
-    border-left: 1px solid var(--border);
-    margin-left: 44px;
-  }
+  .timeline { position: relative; }
 
   .hour-line {
     position: absolute;
@@ -325,123 +300,144 @@
   }
 
   .hour-label {
-    position: absolute;
-    left: -44px;
-    top: -7px;
-    width: 38px;
-    text-align: right;
-    font-size: 10px;
+    display: block;
+    padding-top: 4px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 16px;
     color: var(--text-secondary);
   }
 
+  /* Above the blocks but out of the way of clicks: it crosses whatever is on now. */
   .now-line {
     position: absolute;
     left: 0;
     right: 0;
     height: 2px;
-    background: var(--danger);
-    z-index: 2;
+    background: var(--time);
+    pointer-events: none;
+  }
+
+  .now-line span {
+    position: absolute;
+    left: 0;
+    bottom: 2px;
+    padding-right: 6px;
+    background: var(--bg-primary);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 16px;
+    font-weight: 500;
+    color: var(--time);
   }
 
   .tl-block {
     position: absolute;
-    left: 4px;
-    right: 4px;
+    left: 52px;
+    right: 0;
     display: flex;
-    flex-direction: column;
     align-items: flex-start;
-    justify-content: center;
-    gap: 1px;
-    padding: 3px 8px;
-    border: none;
-    border-left: 3px solid var(--accent);
-    border-radius: 4px;
-    background: color-mix(in srgb, var(--accent) 12%, var(--bg-card));
-    color: var(--text-primary);
+    gap: 10px;
+    padding: 5px 12px;
+    background: var(--bg-hover);
     text-align: left;
-    cursor: pointer;
+    line-height: 18px;
     overflow: hidden;
   }
 
-  .tl-block.compact {
-    flex-direction: row;
-    align-items: center;
-    gap: 6px;
-  }
+  /* A 24px block has room for exactly one line between its borders. */
+  .tl-block.short { padding-block: 2px; }
 
-  .tl-block:hover {
-    background: color-mix(in srgb, var(--accent) 20%, var(--bg-card));
-  }
-
-  .tl-block-time {
-    font-size: 10px;
-    color: var(--text-secondary);
-    flex-shrink: 0;
-  }
+  .tl-block .cat-dot { margin-top: 5px; }
+  .tl-block:hover { border-color: var(--text-secondary); }
+  .tl-block.past .tl-block-title { color: var(--text-secondary); }
 
   .tl-block-title {
-    font-size: 12px;
-    font-weight: 500;
+    flex: 1;
+    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 100%;
+  }
+
+  .tl-block-time, .due-time {
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .day-card { padding: 20px; }
+
+  .day-figures {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px 16px;
+    margin-top: 16px;
+  }
+
+  .day-figures > div {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .day-figures strong {
+    font-size: 22px;
+    line-height: 28px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   .due-list {
     list-style: none;
     margin: 0;
     padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
   }
 
   .due-row {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 2px;
-    border-radius: 4px;
-  }
-
-  .due-row:hover {
-    background: var(--bg-hover);
+    gap: 10px;
+    min-height: 52px;
+    border-top: 1px solid var(--border);
   }
 
   .due-main {
     flex: 1;
     min-width: 0;
     display: flex;
-    align-items: center;
-    gap: 6px;
+    flex-direction: column;
+    align-items: stretch;
+    padding: 6px 0;
     border: none;
     background: transparent;
-    padding: 0;
     text-align: left;
-    cursor: pointer;
-    color: var(--text-primary);
-    font: inherit;
   }
 
+  .due-main:hover { background: transparent; }
+  .due-main:hover .due-title { text-decoration: underline; text-underline-offset: 3px; }
+
   .due-title {
-    font-size: 12px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  .prio-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    flex-shrink: 0;
-    background: var(--prio, var(--prio-low));
+  .due-cat {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-secondary);
   }
 
+  .due-time.overdue { color: var(--time); }
+
   .task-check {
-    width: 14px;
-    height: 14px;
+    width: 18px;
+    height: 18px;
     flex-shrink: 0;
     padding: 0;
     border-radius: 50%;

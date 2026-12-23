@@ -67,6 +67,11 @@
       keybinds = parseKeybinds((e as CustomEvent<string>).detail ?? "");
     };
     window.addEventListener("keybinds-saved", onKeybindsSaved);
+    // The sidebar shows the AI mode and cycleTheme writes this object back whole:
+    // a stale copy would undo whatever was just changed in Settings.
+    window.addEventListener("settings-saved", (e) => {
+      loadedSettings = (e as CustomEvent<AppSettings>).detail;
+    });
     // While a combination is being recorded in Settings the app must not execute it
     // as a hotkey. Otherwise recording Ctrl+K would open the command palette over the
     // recording field and steal focus — a combination clashing with an existing hotkey
@@ -107,6 +112,17 @@
     { view: "calendar",  label: "Календарь", actionId: "view_calendar", icon: "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z M16 3v4 M8 3v4 M3 11h18" },
     { view: "settings",  label: "Настройки", actionId: "view_settings", icon: "M21 5h-7 M10 5H3 M21 12h-9 M8 12H3 M21 19h-5 M12 19H3 M14 3v4 M8 10v4 M16 17v4" },
   ];
+
+  // Where the AI answers from, always in sight. Kept in step with Settings through
+  // a window event, the same way the hotkeys are. With the automatic fallback on,
+  // a "local" setup may still reach a cloud provider, and the label must admit it.
+  const aiMode = $derived.by(() => {
+    const s = loadedSettings;
+    if (!s || s.ai_provider === "none") return { icon: "lock", label: t("ИИ выключен") };
+    if (s.ai_provider !== "local") return { icon: "cloud", label: t("ИИ в облаке") };
+    if (s.ai_fallback) return { icon: "cloud", label: t("ИИ локально или в облаке") };
+    return { icon: "lock", label: t("ИИ локально") };
+  });
 
   // Command palette: "Switch theme" cycles light -> dark -> system, applying it at
   // once and saving (the same save logic as Settings.svelte::save()).
@@ -205,6 +221,15 @@
   <aside class="sidebar">
     <div class="brand">KRIPTAG</div>
 
+    <button class="nav-item search-item" onclick={() => showSearch = true} title="{t('Поиск')} (Ctrl+K)">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none"
+        stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z M21 21l-4.35-4.35" />
+      </svg>
+      <span>{t("Поиск")}</span>
+      <kbd>Ctrl K</kbd>
+    </button>
+
     <nav class="nav">
       {#each NAV as item (item.view)}
         <button
@@ -214,7 +239,7 @@
           title="{t(item.label)} ({formatCombo(comboFor(keybinds, item.actionId))})"
         >
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none"
-            stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d={item.icon} />
           </svg>
           <span>{t(item.label)}</span>
@@ -222,18 +247,9 @@
       {/each}
     </nav>
 
-    <TrackingWidget />
-
+    <div class="side-foot">
     <PomodoroWidget />
-
-    <button class="nav-item search-item" onclick={() => showSearch = true} title="{t('Поиск')} (Ctrl+K)">
-      <svg viewBox="0 0 24 24" width="16" height="16" fill="none"
-        stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z M21 21l-4.35-4.35" />
-      </svg>
-      <span>{t("Поиск")}</span>
-      <kbd>Ctrl K</kbd>
-    </button>
+    <TrackingWidget />
 
     <button class="nav-item bell-item" onclick={() => showNotifications = true} title={t("Уведомления")}>
       <Icon name="bell" size={16} />
@@ -242,6 +258,9 @@
         <span class="unread-badge">{unreadNotifications > 99 ? "99+" : unreadNotifications}</span>
       {/if}
     </button>
+
+    <div class="ai-mode"><Icon name={aiMode.icon} size={16} /> <span>{aiMode.label}</span></div>
+    </div>
   </aside>
 
   {#if showNotifications}
@@ -301,38 +320,16 @@
   }
 
   .sidebar {
-    width: 176px;
+    /* WindowControls.svelte starts its drag strip at this width. */
+    width: 208px;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    padding: 10px 8px;
+    gap: 16px;
+    padding: 14px 12px;
     background: var(--bg-secondary);
-    /* The border is drawn by ::after below, not by border-right: the edge here
-       carries the accent thread, and a border cannot hold a gradient. */
-    position: relative;
-  }
-
-  /* The one place both accents are shown together along their full length. It
-     lives on the sidebar's edge because that is the only boundary in this window
-     that actually exists — the title bar is transparent and floats over the
-     content, so a thread under it would cross the text (learned the hard way).
-     Fades out towards the bottom instead of stopping dead: the lower half of the
-     sidebar is empty, and a hard end there would read as an unfinished line. */
-  .sidebar::after {
-    content: "";
-    position: absolute;
-    top: 0;
-    bottom: 0;
-    right: 0;
-    width: 2px;
-    pointer-events: none;
-    background: linear-gradient(
-      180deg,
-      var(--accent),
-      var(--accent-secondary) 55%,
-      var(--border)
-    );
+    border-right: 1px solid var(--border);
+    overflow-y: auto;
   }
 
   /* The wordmark. Written out in capitals in the markup rather than set with
@@ -346,7 +343,7 @@
     font-family: "Kriptag Wordmark", system-ui, sans-serif;
     font-size: 15px;
     font-weight: 700;
-    padding: 4px 10px 12px 10px;
+    padding: 0 10px;
     letter-spacing: .04em;
   }
 
@@ -354,21 +351,34 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    flex: 1;
+    flex: 1 0 auto;
   }
 
-  .nav-item {
+  .side-foot {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+
+  .nav-item, .ai-mode {
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: 10px;
     width: 100%;
-    padding: 6px 10px;
-    border: none;
-    border-radius: var(--radius);
-    background: transparent;
+    height: 32px;
+    flex-shrink: 0;
+    padding: 0 10px;
     color: var(--text-secondary);
     font-size: 13px;
     text-align: left;
+  }
+
+  .nav-item {
+    border: none;
+    border-radius: var(--radius);
+    background: transparent;
   }
 
   .nav-item:hover {
@@ -376,49 +386,21 @@
     color: var(--text-primary);
   }
 
+  /* One surface step. No marker and no second colour: seven rows need a "you are
+     here", not a signal. */
   .nav-item.active {
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
-    color: var(--accent);
-    font-weight: 600;
-    position: relative;
+    background: var(--bg-hover);
+    color: var(--text-primary);
   }
 
-  /* The marker takes the second accent: indigo is already the fill here, and the
-     same paint on the edge would dissolve into it. */
-  .nav-item.active::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 6px;
-    bottom: 6px;
-    width: 2px;
-    border-radius: 2px;
-    background: var(--accent-secondary);
-  }
-
-  .search-item kbd {
-    margin-left: auto;
-    font-size: 10px;
-    font-family: inherit;
-    color: var(--text-secondary);
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 0 4px;
-  }
+  .search-item { border: 1px solid var(--border); }
+  .search-item kbd { margin-left: auto; }
 
   .unread-badge {
     margin-left: auto;
-    min-width: 16px;
-    height: 16px;
-    padding: 0 4px;
-    border-radius: 999px;
-    background: var(--danger);
-    color: #fff;
-    font-size: 10px;
-    font-weight: 600;
-    display: flex;
-    align-items: center;
-    justify-content: center;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-primary);
   }
 
   .content {

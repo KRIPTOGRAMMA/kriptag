@@ -1677,10 +1677,9 @@ ${bodyHtml}
     text-overflow: ellipsis;
   }
 
-  /* Pinning takes the second accent: it is a state of the note, not the user's
-     current choice, so it must not compete with the indigo of the active row —
-     which wins when a pinned note is also the selected one. */
-  .note-row.pinned .note-title { color: var(--accent-secondary); font-weight: 600; }
+  /* Pinning is a state of the note, not the user's current choice: weight only,
+     no colour, so it does not compete with the active row. */
+  .note-row.pinned .note-title { font-weight: 600; }
   .note-item.active .note-title { color: var(--accent); }
 
   .note-date {
@@ -1735,11 +1734,10 @@ ${bodyHtml}
     color: var(--text-primary);
   }
 
-  /* The quick slot takes the second accent, the same as in Tasks: it is a state
-     of the item, not the user's current selection. Was a literal #d9a441, which
-     followed neither the theme nor the chosen accent. */
+  /* The quick slot, the same as in Tasks. Was a literal #d9a441, which followed
+     neither the theme nor the chosen accent. */
   .slot-btn.pinned {
-    color: var(--accent-secondary);
+    color: var(--accent);
   }
 
   .pin-btn:hover {
