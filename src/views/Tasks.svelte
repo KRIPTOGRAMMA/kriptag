@@ -1579,7 +1579,7 @@
   </div>
 {/if}
 
-<div class="page" class:board-mode={showBoard}>
+<div class="page">
   <div class="page-head">
     <h1 class="page-title">{t("Задачи")}</h1>
     <span class="muted count">
@@ -2077,30 +2077,14 @@
      them line up with nothing: .task-list is not a direct child, so it kept the
      page's left edge at 196px while the chips and the composer — which are —
      were centred to 288px. Three different left edges on one screen. Everything
-     under the header starts where the header starts; only the width is capped. */
+     under the header starts where the header starts; only the width is capped.
+
+     One ceiling for the header, the list and the board. The header used to span the
+     window over a list that stopped at 1200px: the buttons hung past the end of the
+     rows and the strip under them looked like something was missing. */
   .page > * {
-    max-width: 1200px;
-    margin-right: auto;
-  }
-
-  /* The board is wider than the list: several columns in a row do not fit into
-     the narrow task-list container. */
-  .page.board-mode > * {
     max-width: 1600px;
-  }
-
-  /* The header is the one child that opts out, so it spans the window in both
-     modes. Written as an override rather than as `> :not(.page-head)` because
-     viewWidth.test.ts reads the ceiling out of the `.page > *` rule by name;
-     a :not() selector hid it and the guard reported Tasks as having no ceiling
-     at all.
-
-     It must stay below the .board-mode rule: that selector has the same
-     specificity, so whichever comes last wins. Placed above, the board re-capped
-     the header at 1600px and the widths diverged again past a 1600px window —
-     the same defect, just further out. */
-  .page > .page-head {
-    max-width: none;
+    margin-right: auto;
   }
 
   .page-head {
@@ -2893,11 +2877,20 @@
   /* The subtasks panel / AI preview below the row */
   .task-sub-panel {
     list-style: none;
-    padding: 8px 4px 12px 59px;
+    padding: 0 4px 10px 52px;
     border-bottom: 1px solid var(--border);
     display: flex;
     flex-direction: column;
     gap: 3px;
+  }
+
+  /* The checklist belongs to the row above it: no line between them, and no box
+     around a few short lines. The frame comes back when there is something to edit. */
+  .task-row:has(+ .task-sub-panel) { border-bottom-color: transparent; }
+
+  .task-sub-panel :global(.checklist-editor:not(:hover, :focus-within)) {
+    border-color: transparent;
+    background: transparent;
   }
 
   .sub-preview {

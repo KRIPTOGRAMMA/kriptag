@@ -402,6 +402,10 @@ input[type="radio"]:focus:not(:focus-visible) { outline: none; }
     border-left: 1px solid var(--border);
 }
 
+/* Inside the segment: .seg clips whatever sticks out, and of an outer ring only a
+   stray vertical bar between the segments was left. */
+.seg button:focus-visible { outline-offset: -2px; }
+
 /* Hover changes the text only: the fill belongs to the active segment. */
 .seg button:not(.active):hover {
     background: transparent;

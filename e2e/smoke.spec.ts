@@ -6004,48 +6004,26 @@ test("доска: приоритет столбиками, категория т
 // v0.10.04: последнее расхождение Доски со Списком — состояния, которых на
 // карточке не было видно вовсе. Заблокированная задача выглядела готовой к
 // работе, а прогресс по подзадачам был виден только в Списке.
-// v0.10.05: шапка Задач одинаковой ширины в обоих режимах. Ограничение 1200px
-// стояло на .page, и шапка его наследовала: в Списке она обрывалась, не доходя
-// до края, а на Доске (1600px) шла до конца — одна и та же панель меняла ширину
-// вслед за тем, что под ней. Ограничение переехало на содержимое под шапкой,
-// поэтому тест держит обе половины: шапка одинаковая, а строки по-прежнему
-// упираются в 1200 и не растягиваются на широком экране.
-test("шапка задач: одна ширина в обоих режимах, при этом список остаётся узким", async ({ page }) => {
-  await page.setViewportSize({ width: 1480, height: 900 });
+// Шапка, список и доска одной ширины. Раньше список упирался в 1200px, а шапка шла
+// до края окна: кнопки висели правее строк, и полоса под ними выглядела пустой.
+test("задачи: шапка и список заканчиваются на одной линии в обоих режимах", async ({ page }) => {
   await withMock(page);
   await page.goto("/");
   await createTask(page, "задача для ширины");
+  const rightOf = async (sel: string) =>
+    await page.locator(sel).first().evaluate((el) => Math.round(el.getBoundingClientRect().right));
 
-  const widthOf = async (sel: string) =>
-    await page.locator(sel).evaluate((el) => Math.round(el.getBoundingClientRect().width));
-
-  const headList = await widthOf(".page-head");
-  const listWidth = await widthOf(".task-list");
-
-  await page.locator(".seg button", { hasText: "Доска" }).click();
-  const headBoard = await widthOf(".page-head");
-
-  expect(headList, "шапка в Списке уже, чем на Доске").toBe(headBoard);
-
-  // Вторая половина: ограничение не исчезло, а переехало. Без этого «починкой»
-  // было бы просто снять max-width, и строки растянулись бы на весь монитор.
-  expect(listWidth, "список потерял ограничение ширины").toBe(1200);
-  expect(headList, "шапка всё ещё обрезана по ширине списка").toBeGreaterThan(1200);
-
-  // На широком экране строки не тянутся дальше — именно ради этого cap и нужен.
-  await page.setViewportSize({ width: 1920, height: 900 });
+  for (const width of [1480, 1920, 2200]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.locator(".seg button", { hasText: "Список" }).click();
+    const head = await rightOf(".page-head");
+    expect(await rightOf(".task-list"), `список короче шапки при ${width}`).toBe(head);
+    await page.locator(".seg button", { hasText: "Доска" }).click();
+    expect(await rightOf(".page-head"), `шапка прыгает между режимами при ${width}`).toBe(head);
+  }
+  // Предел всё же есть: на очень широком экране строки не тянутся до края.
   await page.locator(".seg button", { hasText: "Список" }).click();
-  expect(await widthOf(".task-list"), "на широком экране список растянулся").toBe(1200);
-
-  // Окно шире потолка Доски (1600). Правило .board-mode > * той же
-  // специфичности, что и снятие потолка с шапки, поэтому порядок правил решает
-  // исход: стоя выше, .board-mode возвращал шапке потолок 1600 и ширины снова
-  // расходились — тот же дефект, просто дальше по шкале. При 1480 этого не
-  // видно, окно туда не достаёт.
-  await page.setViewportSize({ width: 2200, height: 900 });
-  const wideList = await widthOf(".page-head");
-  await page.locator(".seg button", { hasText: "Доска" }).click();
-  expect(await widthOf(".page-head"), "на очень широком экране шапка Доски снова уже").toBe(wideList);
+  expect(await page.locator(".task-list").evaluate((el) => el.getBoundingClientRect().width)).toBe(1600);
 
   // Всё под шапкой начинается там же, где шапка. Потолок ширины не должен
   // центрировать детей: .task-list не прямой ребёнок .page и центрирование его
@@ -7507,6 +7485,9 @@ test("голос: надиктованный текст попадает в за
 
   const mic = page.locator(".format-toolbar .voice-btn");
   await expect(mic).toBeVisible();
+  // Редактор подгружается отдельным файлом. Мок «распознаёт» за миллисекунды, живая
+  // диктовка так не успеет, поэтому тест ждёт, пока вставлять станет куда.
+  await expect(page.locator(".cm-content")).toBeVisible();
 
   // Первый клик — запись пошла: состояние видно по классу, а не только по тексту
   // подсказки, иначе пользователь не понимает, идёт ли запись.
