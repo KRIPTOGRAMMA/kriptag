@@ -54,6 +54,12 @@ export function deadlineInfo(iso: string, now: Date, lang: Lang): DeadlineInfo {
   };
 }
 
+/** When something was last touched: the time today, the date before that. */
+export function stampLabel(iso: string, now: Date, lang: Lang): string {
+  const d = new Date(iso);
+  return dayDiff(d, now) === 0 ? hhmm(d) : dayMonth(d, now, lang);
+}
+
 /** "Сегодня, 23 декабря", "Вчера, 22 декабря", "Понедельник, 21 декабря". */
 export function dayHeading(d: Date, now: Date, lang: Lang): string {
   const tag = localeTag(lang);

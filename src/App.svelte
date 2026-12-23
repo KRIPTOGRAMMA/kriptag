@@ -270,7 +270,7 @@
     />
   {/if}
 
-  <main class="content">
+  <main class="content" class:flush={activeView === "notes"}>
     {#if taskStore.error}
       <div class="banner">
         <span>{tErr(taskStore.error)}</span>
@@ -409,20 +409,19 @@
     padding: 16px 20px;
     /* Content starts below the window buttons, which float over the top-right
        corner (WindowControls is position:fixed and transparent).
-       Previously every view kept clear of them on its own: a padding-right on
-       each header, plus a clip-path notch in the notes card, which is the only
-       view whose root is a filled panel. The notch cut a visible step out of the
-       card's rounded corner — it read as damage rather than design, which is what
-       prompted this. One rule here replaces all of that: the strip belongs to the
-       titlebar, so nothing paints into it and nothing has to work around it.
+       One rule here rather than a workaround in every view: the strip belongs to
+       the titlebar, so nothing has to dodge it.
 
        32px is the titlebar's height, but the buttons inside it are 24px and
        vertically centred, so they end at y=28 and the last 4px are empty. The
-       content is pulled up to just below the buttons themselves rather than below
-       the whole bar: on a filled panel like the notes card those 4px read as a
-       gap above the panel, not as breathing room. */
+       content starts right below the bar. */
     padding-top: 32px;
   }
+
+  /* Notes runs edge to edge: its list and its editor are two full-height panes
+     with a rule between them, and each keeps clear of the titlebar itself. */
+  .content.flush { padding: 0; }
+  .content.flush .banner { margin: 32px 20px 0; }
 
   .banner {
     background: var(--danger);

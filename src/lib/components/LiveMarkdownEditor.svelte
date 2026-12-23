@@ -739,19 +739,23 @@
   }
 
   const theme = EditorView.theme({
-    "&": { height: "100%", fontSize: "13px" },
+    // The size and the gutter come from the page around the editor, so that the
+    // text lines up with the title above it and zen mode can enlarge both.
+    "&": { height: "100%", fontSize: "var(--editor-size)" },
     ".cm-scroller": { fontFamily: "inherit", lineHeight: "1.6", overflow: "auto" },
-    ".cm-content": { padding: "12px 14px" },
+    ".cm-content": { padding: "var(--editor-pad)" },
+    // CodeMirror's own 6px would push the text off the title's left edge.
+    ".cm-line": { padding: "0" },
     "&.cm-focused": { outline: "none" },
-    ".cm-h": { fontWeight: "600" },
+    ".cm-h": { fontWeight: "500" },
     ".cm-h1": { fontSize: "1.5em" },
     ".cm-h2": { fontSize: "1.3em" },
     ".cm-h3": { fontSize: "1.15em" },
     ".cm-h4, .cm-h5, .cm-h6": { fontSize: "1.05em" },
-    ".cm-strong": { fontWeight: "700" },
+    ".cm-strong": { fontWeight: "600" },
     ".cm-em": { fontStyle: "italic" },
     ".cm-code": {
-      fontFamily: "monospace",
+      fontFamily: "var(--font-mono)",
       background: "var(--bg-secondary)",
       padding: "1px 4px",
       borderRadius: "4px",
@@ -785,7 +789,7 @@
     },
     // A quote: a vertical rule on the left plus muted text
     ".cm-quote": {
-      borderLeft: "3px solid color-mix(in srgb, var(--accent) 35%, transparent)",
+      borderLeft: "2px solid var(--border)",
       paddingLeft: "10px",
       color: "var(--text-secondary)",
       fontStyle: "italic",

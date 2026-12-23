@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { deadlineInfo, dayHeading, groupByDay } from "./taskDates";
+import { deadlineInfo, dayHeading, groupByDay, stampLabel } from "./taskDates";
 
 // Wednesday, 23 December 2026, 14:00 local.
 const now = new Date(2026, 11, 23, 14, 0);
@@ -56,5 +56,13 @@ describe("groupByDay", () => {
       ["день", "утро"], ["старая"], ["без даты", "ещё без даты"],
     ]);
     expect(groups[2].heading).toBe("Без даты");
+  });
+});
+
+describe("stampLabel", () => {
+  it("сегодня — время, раньше — дата", () => {
+    expect(stampLabel(at(23, 9, 5), now, "ru")).toBe("09:05");
+    expect(stampLabel(at(12, 9), now, "ru")).toContain("12");
+    expect(stampLabel(at(12, 9), now, "ru")).not.toContain(":");
   });
 });

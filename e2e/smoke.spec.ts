@@ -545,35 +545,18 @@ test("кнопки окна: контент начинается под ними
   await page.locator(".note-item").first().click();
   await page.locator(".editor-head").waitFor();
 
-  const notes = await page.evaluate(() => {
-    const ctl = document.querySelector(".controls")!.getBoundingClientRect();
-    const card = document.querySelector(".notes") as HTMLElement;
-    // elementsFromPoint, а не elementFromPoint: сверху лежит прозрачный титлбар
-    // со своей кнопкой, и одиночный вариант возвращал бы её, никогда не добираясь
-    // до карточки под ней — проверка проходила бы и на сломанном коде.
-    const under = (document.elementsFromPoint(
-      ctl.left + ctl.width / 2, ctl.top + ctl.height / 2) as HTMLElement[])
-      .some(e => e === card || card.contains(e));
+  // Заметки идут от края до края, и полосу титлбара держит каждая из двух
+  // панелей сама — поэтому проверяются обе, а не корень экрана.
+  const tops = await page.evaluate(() => {
+    const top = (sel: string) => document.querySelector(sel)!.getBoundingClientRect().top;
     return {
-      under,
-      cardTop: Math.round(card.getBoundingClientRect().top),
-      btnBottom: Math.round(ctl.bottom),
-      // Угол остаётся скруглённым и невырезанным — именно это выглядело обрезкой.
-      radius: parseFloat(getComputedStyle(card).borderTopRightRadius),
-      clip: getComputedStyle(card).clipPath,
+      buttons: document.querySelector(".controls")!.getBoundingClientRect().bottom,
+      editor: top(".editor-head"),
+      list: top(".list-pane .page-title"),
     };
   });
-
-  expect(notes.under, "карточка заметок под кнопками окна").toBe(false);
-  // Вплотную к нижнему краю кнопок, а не под всей полосой титлбара: кнопки 24px
-  // и центрированы в 32px, так что ниже них остаются 4px пустоты — на залитой
-  // панели они читались бы как зазор над ней, а не как воздух.
-  expect(notes.cardTop, "карточка залезает на кнопки")
-    .toBeGreaterThanOrEqual(notes.btnBottom);
-  expect(notes.cardTop - notes.btnBottom, "карточка не дотянута до кнопок")
-    .toBeLessThanOrEqual(6);
-  expect(notes.radius, "у карточки пропало скругление").toBeGreaterThan(0);
-  expect(notes.clip, "вернулся вырез угла").toBe("none");
+  expect(tops.editor, "шапка заметки под кнопками окна").toBeGreaterThanOrEqual(tops.buttons);
+  expect(tops.list, "заголовок списка под полосой титлбара").toBeGreaterThanOrEqual(tops.buttons);
 
   // Шапки экранов больше не резервируют полосу справа: она принадлежит титлбару,
   // и лишний отступ снова оставил бы пустоту, на которую жаловались раньше.
@@ -1901,7 +1884,7 @@ test("заметки: чек-лист рендерится инлайн (live pr
   await page.goto("/");
 
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
 
   await fillNoteEditor(page, "план:\n- [ ] первый пункт\n- [ ] второй пункт");
 
@@ -1925,7 +1908,7 @@ test("редактор: **жирный** внутри ```кода``` не рен
   await withMock(page);
   await page.goto("/");
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   const editor = noteEditor(page);
 
   await fillNoteEditor(page, "до\n\n```\n**код**\n```\n\n**снаружи**");
@@ -1945,7 +1928,7 @@ test("редактор: цитаты и нумерованные списки д
   await withMock(page);
   await page.goto("/");
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   const editor = noteEditor(page);
 
   await fillNoteEditor(page, "> первая строка цитаты\n> вторая строка\n\n1. раз\n2. два\n3. три");
@@ -1967,7 +1950,7 @@ test("редактор: цитата внутри цитаты не ломает
   await withMock(page);
   await page.goto("/");
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   const editor = noteEditor(page);
 
   await fillNoteEditor(page, "> внешняя\n> > вложенная\n> снова внешняя");
@@ -2102,7 +2085,7 @@ test("панель: кнопки цитаты, нумерованного спи
   await withMock(page);
   await page.goto("/");
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   const editor = noteEditor(page);
 
   // Цитата — префикс на текущей строке, повторный клик снимает.
@@ -2140,7 +2123,7 @@ test("редактор: markdown-ссылка рендерится, опасна
   await withMock(page);
   await page.goto("/");
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   const editor = noteEditor(page);
 
   // Пустая строка в конце: курсор паркуется там, чтобы ни одна строка со
@@ -2167,11 +2150,11 @@ test("вики-заметки: автодополнение, [[ссылка]] о
   const editor = noteEditor(page);
 
   // заметка-цель
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   await title.fill("Идея");
 
   // вторая заметка: автодополнение по "[[" (штатный автокомплит CodeMirror)
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   await title.fill("Черновик");
   await editor.click();
   await page.keyboard.type("См. [[Ид");
@@ -2216,18 +2199,19 @@ test("вики-заметки: переименование обновляет �
   const editor = noteEditor(page);
 
   // целевая заметка
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   await title.fill("Идея");
   await page.waitForTimeout(900); // дебаунс автосохранения (800мс)
 
   // заметка со ссылкой (простой + с алиасом) на неё
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   await title.fill("Черновик");
   await fillNoteEditor(page, "см. [[Идея]] и [[Идея|та самая]]");
   await page.waitForTimeout(900);
 
-  // переименовываем целевую — тост появляется, ссылки в «Черновике» обновились
-  await page.locator(".note-item", { hasText: "Идея" }).click();
+  // переименовываем целевую — тост появляется, ссылки в «Черновике» обновились.
+  // По заголовку, а не по строке целиком: в превью «Черновика» тоже есть «Идея».
+  await page.locator(".note-title", { hasText: "Идея" }).click();
   await title.fill("Идея v2");
   await expect(page.locator(".rename-toast")).toHaveText("Обновлено ссылок: 1");
 
@@ -2249,11 +2233,11 @@ test("ИИ-автолинковка: кнопка скрыта без ИИ, с �
   const title = page.getByPlaceholder("Название", { exact: true });
   const editor = noteEditor(page);
 
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   await title.fill("Соседняя");
   await page.waitForTimeout(900);
 
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   await title.fill("Главная");
   await editor.click();
   await page.keyboard.type("текст без ссылок");
@@ -2296,14 +2280,14 @@ test("редактор заметок: переключение между за�
   const editor = noteEditor(page);
 
   // Заметка А
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   await title.fill("Заметка А");
   // Ждём сохранение (автосейв 800 мс + запас)
   await page.waitForTimeout(1000);
   await fillNoteEditor(page, "Содержимое А");
 
   // Заметка Б
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   await title.fill("Заметка Б");
   await page.waitForTimeout(1000);
   await fillNoteEditor(page, "Содержимое Б");
@@ -2349,7 +2333,7 @@ test("командная палитра: клавиатурная навигац
   await page.keyboard.press("ArrowDown");
   await expect(page.locator(".result.active")).toHaveText(/Новая заметка/);
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("button", { name: "+ Новая заметка" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Новая заметка", exact: true })).toBeVisible();
 
   // Ввод «дашб» фильтрует действия до «Перейти: Дашборд»
   await page.keyboard.press("Control+k");
@@ -3213,7 +3197,7 @@ test("граф заметок: связанные заметки дают узл
 
   await page.getByRole("button", { name: "Граф" }).click();
 
-  await expect(page.getByText("3 заметок · 1 связей")).toBeVisible();
+  await expect(page.getByText("Заметки: 3, связи: 1, без связей: 1")).toBeVisible();
   const nodes = page.locator(".node");
   await expect(nodes).toHaveCount(3);
   await expect(page.locator(".node.isolated")).toHaveCount(1);
@@ -3252,8 +3236,7 @@ test("корзина заметок: удалённая восстанавлив
   await page.locator(".note-row.trashed", { hasText: "Черновик" }).getByTitle("Восстановить").click();
   await expect(page.locator(".note-row.trashed")).toHaveCount(0);
 
-  // Кнопка «Заметки» есть и в навигации, и в переключателе списка — берём вторую.
-  await page.locator(".seg").getByRole("button", { name: "Заметки" }).click();
+  await page.locator(".seg-list").getByRole("button", { name: "Список" }).click();
   await page.locator(".note-item", { hasText: "Черновик" }).click();
   await expect(page.locator(".cm-content")).toContainText("важный текст");
 });
@@ -3558,7 +3541,7 @@ test("панель форматирования: кнопки оборачива
   await page.goto("/");
 
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
 
   const editor = noteEditor(page);
   await editor.click();
@@ -3611,7 +3594,7 @@ test("Ctrl+Shift+K доходит до своего keymap, а не до default
   await withMock(page);
   await page.goto("/");
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   await fillNoteEditor(page, "цель");
 
   await page.keyboard.press("ControlOrMeta+Home");
@@ -3674,7 +3657,7 @@ test("таблицы в заметках: рендерится <table>, ячей
   // Печатание таблицы с нуля: пока курсор на строке заголовка/разделителя,
   // виджет не подменяет текст (иначе редактировать вслепую) — рендерится
   // только когда курсор покидает диапазон строк таблицы.
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   const editor = noteEditor(page);
   await editor.click();
   await page.keyboard.insertText("| A | B |");
@@ -3687,7 +3670,7 @@ test("таблицы в заметках: рендерится <table>, ячей
   await expect(page.locator(".cm-table")).toBeVisible();
 
   // Кнопка "Таблица" в панели форматирования вставляет стартовую 2x2-таблицу.
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   await editor.click();
   await page.keyboard.insertText("текст перед вставкой");
   await page.getByTitle("Таблица").click();
@@ -3745,7 +3728,7 @@ test("плитки заметок: сетка показывает превью,
   // раскладке нет. Сам переключатель проверить нельзя: он внутри скрытой панели.
   await expect(page.getByTitle("К плиткам")).toBeVisible();
 
-  const title = page.locator(".editor-head input").first();
+  const title = page.locator(".title-input");
   await expect(title).toHaveValue("Покупки");
   await expect(noteEditor(page)).toContainText("молоко и хлеб");
 
@@ -3809,7 +3792,7 @@ test("ИИ по выделению: панель не появляется по�
   await page.goto("/");
 
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
 
   const editor = noteEditor(page);
   await editor.click();
@@ -3839,7 +3822,7 @@ test("ИИ по выделению: панель ждёт отпускания S
   await page.goto("/");
 
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
 
   const editor = noteEditor(page);
   await editor.click();
@@ -3863,7 +3846,7 @@ test("ИИ по выделению: действия идут в одну кол
   await page.goto("/");
 
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
 
   const editor = noteEditor(page);
   await editor.click();
@@ -3876,7 +3859,7 @@ test("ИИ по выделению: действия идут в одну кол
 
   // Одна колонка проверяется по факту раскладки, а не по классу: у всех четырёх
   // чипов должен совпадать left, и каждый следующий — ниже предыдущего.
-  const boxes = await menu.locator(".chip").evaluateAll(els =>
+  const boxes = await menu.locator(".selection-item").evaluateAll(els =>
     els.map(e => { const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y) }; }));
   expect(boxes.length).toBe(4);
   for (let i = 1; i < boxes.length; i++) {
@@ -3891,7 +3874,7 @@ test("ИИ по выделению в редакторе: меню действ�
   await page.goto("/");
 
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
 
   const editor = noteEditor(page);
   await editor.click();
@@ -3916,7 +3899,7 @@ test("ИИ по выделению в редакторе: меню действ�
   expect(saved).toBe("[shorten] исходный текст для правки");
 });
 
-test("ИИ: резюме заметки — кнопка открывает окно с результатом, клик по тексту копирует и закрывает", async ({ page }) => {
+test("ИИ: резюме заметки — кнопка открывает окно с результатом, вторая копирует и закрывает", async ({ page }) => {
   await seedDb(page, {
     tasks: [],
     notes: [{
@@ -3938,7 +3921,7 @@ test("ИИ: резюме заметки — кнопка открывает ок
   await expect(summaryText).toBeVisible();
   await expect(summaryText).toContainText("Пункт резюме");
 
-  await summaryText.click();
+  await page.locator(".summary-dialog").getByRole("button", { name: "Скопировать и закрыть" }).click();
   await expect(page.locator(".summary-dialog")).toHaveCount(0);
 
   // Проверяется и само копирование, а не только закрытие окна: до v0.9.80 вызов
@@ -6501,7 +6484,7 @@ test("язык: экраны Задачи и Заметки переведены
 
   // --- Заметки ---
   await page.getByRole("button", { name: "Notes", exact: true }).click();
-  await expect(page.getByRole("button", { name: "+ New note" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "New note" })).toBeVisible();
   await expect(page.getByPlaceholder("Search...")).toBeVisible();
   await expect(page.locator(".empty")).toContainText("Select a note");
   // Заметки — своя разметка без .page, поэтому берём область контента целиком
@@ -7267,7 +7250,7 @@ test("голос: без модели кнопки микрофона нет", a
   await page.goto("/");
 
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
 
   await expect(page.locator(".format-toolbar")).toBeVisible();
   await expect(page.locator(".voice-btn")).toHaveCount(0);
@@ -7283,7 +7266,7 @@ test("голос: надиктованный текст попадает в за
   await page.goto("/");
 
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
 
   const mic = page.locator(".format-toolbar .voice-btn");
   await expect(mic).toBeVisible();
@@ -7311,7 +7294,7 @@ test("голос: текст вставляется в позицию карет
   await page.goto("/");
 
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   await fillNoteEditor(page, "начало конец");
 
   // ставим каретку между словами: 7 нажатий влево от конца («конец» + пробел)
@@ -7363,7 +7346,7 @@ test("голос: хоткей Ctrl+Shift+D диктует в редактор �
   await page.goto("/");
 
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   await fillNoteEditor(page, "начало");
 
   const mic = page.locator(".format-toolbar .voice-btn");
@@ -7388,7 +7371,7 @@ test("голос: без модели хоткей не начинает зап�
   await page.goto("/");
 
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
-  await page.getByRole("button", { name: "+ Новая заметка" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
   await fillNoteEditor(page, "текст");
 
   await page.keyboard.press("Control+Shift+D");

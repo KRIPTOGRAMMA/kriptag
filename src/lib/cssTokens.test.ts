@@ -28,6 +28,7 @@ const DECLARED = new Set([
   "accent", "accent-hover", "time", "on-accent",
   "danger", "success",
   "radius", "radius-lg", "font-ui", "font-mono",
+  "editor-size", "editor-pad",
   "cat-work", "cat-study", "cat-home", "cat-health", "cat-other",
   "prio-low", "prio-medium", "prio-high", "prio-critical",
 ]);

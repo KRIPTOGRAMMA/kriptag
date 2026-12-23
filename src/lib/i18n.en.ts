@@ -164,7 +164,6 @@ export const EN: Record<string, string> = {
   "Завершена": "Completed",
 
   // --- Notes ---
-  "+ Новая заметка": "+ New note",
   "Выберите заметку или создайте новую": "Select a note or create a new one",
   "Версии заметки": "Note versions",
   // The editor header's overflow menu: six icons used to sit under the window
@@ -262,7 +261,6 @@ export const EN: Record<string, string> = {
   // --- Notes: list, editor, AI ---
   "Поиск...": "Search...",
   "Поиск…": "Search…",
-  "Нет заметок": "No notes",
   "Нет заметок по фильтру": "No notes match the filter",
   "Удалить заметку": "Delete note",
   "Экспорт в HTML": "Export to HTML",
@@ -271,20 +269,14 @@ export const EN: Record<string, string> = {
   "Скопировать и закрыть": "Copy and close",
   "ИИ: резюме заметки": "AI: summarize note",
   "ИИ: извлечь задачи из заметки": "AI: extract tasks from note",
-  "Задачи из заметки:": "Tasks from the note:",
   "Задач в заметке не найдено": "No tasks found in the note",
   "ИИ предложит заметки для связи": "AI will suggest notes to link",
   "Связей не найдено": "No links found",
-  "Ссылаются сюда:": "Linked from here:",
-  "Связанные:": "Related:",
   "Заголовок": "Heading",
   "Начните писать... (Markdown, чек-листы: - [ ] пункт, ссылки: [[заметка]])":
     "Start typing... (Markdown, checklists: - [ ] item, links: [[note]])",
   "Ещё нет сохранённых версий — они появляются при правках с интервалом от 10 минут.":
     "No saved versions yet — they appear after edits at least 10 minutes apart.",
-  "Задача:": "Task:",
-  "Проект:": "Project:",
-  "Напоминание:": "Reminder:",
   "Убрать напоминание": "Remove reminder",
   "— не привязана —": "— not linked —",
   "+ тег": "+ tag",
@@ -436,8 +428,6 @@ export const EN: Record<string, string> = {
   "рекомендуется": "recommended",
 
   // --- Notes trash ---
-  "🗑 Удалённые заметки. Восстановить можно в любой момент, пока не нажато «Удалить навсегда».":
-    "🗑 Deleted notes. They can be restored at any time, until \"Delete permanently\" is pressed.",
 
   // --- Errors ---
   // The fallback from describeError (guard.ts) for a throw that is neither an
@@ -477,8 +467,6 @@ export const EN: Record<string, string> = {
     "The most accurate of the three — confidently handles long phrases and names, but transcription takes several times longer.",
 
   // --- Notes graph and the history card ---
-  "Перетаскивайте узлы, двойной клик — открыть заметку. Приглушённые узлы без связей.":
-    "Drag the nodes; double-click opens a note. Dimmed nodes have no links.",
   "Пока нет заметок — граф появится, когда будут заметки со связями [[как эта]].":
     "No notes yet — the graph appears once notes have [[links like this]].",
   "Создана": "Created",
@@ -553,11 +541,9 @@ export const EN: Record<string, string> = {
   "{n} выбрано": "{n} selected",
   "{n} дн": "{n} d",
   "+{n} ещё": "+{n} more",
-  "{n} заметок": "{n} notes",
   "{n} мин": "{n} min",
   "{n} ч": "{n} h",
   "{h} ч {m} мин": "{h} h {m} min",
-  "{n} связей": "{n} links",
   "{n} симв.": "{n} chars",
   "Study — помодоро-сессии (25/5)": "Study — pomodoro sessions (25/5)",
   "Zen-режим (Ctrl+Shift+Z)": "Zen mode (Ctrl+Shift+Z)",
@@ -637,7 +623,6 @@ export const EN: Record<string, string> = {
   "Категория «{q}» не найдена — будет «Другое»": "Category “{q}” not found — will be “Other”",
   "класс окна, напр. jetbrains-*": "window class, e.g. jetbrains-*",
   "Клик — показать/скрыть ссылку": "Click — show/hide the link",
-  "Клик по тексту — скопировать и закрыть": "Click the text to copy and close",
   "Колонка {n}": "Column {n}",
   "Комбинация не подходит": "This combination will not work",
   "Контекстные уведомления (накопились просрочки, возврат к задаче «в работе»)": "Contextual notifications (overdue piling up, returning to an in-progress task)",
@@ -922,4 +907,22 @@ export const EN: Record<string, string> = {
   "Удалена": "Deleted",
   "через запятую": "comma-separated",
   "При выполнении задача не закроется, дедлайн сам сдвинется на следующий срок": "Completing the task will not close it, the deadline moves to the next occurrence",
+
+  // Notes and the graph, after the redesign
+  "Всего: {n}": "Total: {n}",
+  "Заметку можно восстановить в любой момент, пока она не удалена навсегда": "A note can be restored at any time until it is deleted permanently",
+  "Заметок пока нет": "No notes yet",
+  "Начните с заметки дня или с чистого листа": "Start with a daily note or a blank page",
+  "Изменено {when}": "Edited {when}",
+  "Убрать тег": "Remove tag",
+  "ИИ предлагает связать": "AI suggests linking",
+  "Задачи из заметки": "Tasks from the note",
+  "Ссылаются сюда": "Linked from here",
+  "Скопировано": "Copied",
+  "Заметки: {n}": "Notes: {n}",
+  "связи: {n}": "links: {n}",
+  "без связей: {n}": "without links: {n}",
+  "Без связей": "No links",
+  "Двойной щелчок открывает заметку, узлы можно двигать": "Double-click opens a note, nodes can be dragged",
+  "Нет заметок": "No notes",
 };

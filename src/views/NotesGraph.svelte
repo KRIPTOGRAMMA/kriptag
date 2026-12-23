@@ -168,7 +168,7 @@
 
     const REPULSION = 6000;
     const SPRING = 0.08;
-    const SPRING_LEN = 110;
+    const SPRING_LEN = 140; // labels sit under the nodes and need the room
     const CENTER_PULL = 0.02;
     const ISOLATED_CENTER_PULL = 0.003; // dimmed nodes are pulled to the centre less, so they drift outward
     const DAMPING = 0.6;
@@ -318,12 +318,32 @@
     }
     return s;
   });
+
+  const isolatedCount = $derived(nodes.filter(n => n.degree === 0).length);
+
+  // What the colours mean — only the ones actually on screen.
+  const legend = $derived(projectStore.projects.filter(p =>
+    noteStore.notes.some(n => n.project_id === p.id)));
+  const hasPlain = $derived(nodes.some(n => !n.color && n.degree > 0));
+
+  const radius = (n: GNode) => n.degree === 0 ? 4 : 5 + Math.min(n.degree, 6);
+
+  // A label under every node, so it cannot be a sentence long: the full title is in
+  // the tooltip. The width is an estimate — measuring text would force a layout per
+  // node — and only sizes the plate behind the label and the click area.
+  const LABEL_MAX = 28;
+  const label = (n: GNode) => n.title.length > LABEL_MAX ? `${n.title.slice(0, LABEL_MAX - 1).trimEnd()}…` : n.title;
+  const labelWidth = (n: GNode) => label(n).length * 6.6 + 8;
 </script>
 
 <div class="graph-view">
   <div class="graph-header">
-    <h2>{t("Граф заметок")}</h2>
-    <span class="muted">{t("{n} заметок", { n: nodes.length })} · {t("{n} связей", { n: edges.length })}</span>
+    <h1 class="page-title">{t("Граф заметок")}</h1>
+    {#if nodes.length > 0}
+      <span class="muted">
+        {t("Заметки: {n}", { n: nodes.length })}, {t("связи: {n}", { n: edges.length })}{#if isolatedCount > 0}, {t("без связей: {n}", { n: isolatedCount })}{/if}
+      </span>
+    {/if}
   </div>
 
   {#if nodes.length === 0}
@@ -357,28 +377,38 @@
                 role="button"
                 tabindex="0"
               >
-                <!-- An invisible enlarged hitbox covering the circle and the label with one
+                <title>{n.title}</title>
+                <!-- An invisible hitbox covering the circle and the label with one
                      solid rectangle. Without it a click that misses the pixels of the
                      circle or the text (landing in the gap between them) does not hit
                      the <g>: hard to click and unreliable in e2e, where
                      elementFromPoint lands on empty space inside the bbox. -->
-                <rect x="-10" y="-10" width={100} height="20" fill="transparent" />
+                <rect x={-labelWidth(n) / 2} y={-radius(n) - 4} width={labelWidth(n)} height={2 * radius(n) + 26} fill="transparent" />
                 <circle
-                  r={n.degree === 0 ? 5 : 6 + Math.min(n.degree, 8)}
+                  r={radius(n)}
                   fill={n.color ?? (n.degree === 0 ? "var(--text-secondary)" : "var(--accent)")}
                 />
                 <!-- A backing plate under the label instead of a stroke outline on
                      the text: WebKitGTK redraws a text stroke from scratch on every
                      simulation frame (SVG cannot repaint partially), which is
                      noticeably more expensive than one filled rect. -->
-                <rect class="label-bg" x="7" y="-6" width={n.title.length * 6 + 6} height="12" rx="2" />
-                <text x="10" y="4">{n.title}</text>
+                <rect class="label-bg" x={-labelWidth(n) / 2} y={radius(n) + 4} width={labelWidth(n)} height="16" rx="3" />
+                <text y={radius(n) + 16}>{label(n)}</text>
               </g>
           {/each}
         </g>
       </svg>
     </div>
-    <p class="hint muted">{t("Перетаскивайте узлы, двойной клик — открыть заметку. Приглушённые узлы без связей.")}</p>
+    <div class="graph-foot">
+      <span class="muted">{t("Двойной щелчок открывает заметку, узлы можно двигать")}</span>
+      <span class="legend">
+        {#each legend as p (p.id)}
+          <span class="cat-label" style="--cat: {p.color}">{p.name}</span>
+        {/each}
+        {#if hasPlain}<span class="cat-label" style="--cat: var(--accent)">{t("Без проекта")}</span>{/if}
+        {#if isolatedCount > 0}<span class="cat-label dimmed" style="--cat: var(--text-secondary)">{t("Без связей")}</span>{/if}
+      </span>
+    </div>
   {/if}
 </div>
 
@@ -387,23 +417,21 @@
     display: flex;
     flex-direction: column;
     height: 100%;
-    gap: 8px;
+    gap: 16px;
   }
 
   .graph-header {
     display: flex;
     align-items: baseline;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 4px 16px;
   }
 
-  .graph-header h2 {
-    margin: 0;
-    font-size: 16px;
-  }
+  .page-title { font-size: 24px; }
 
   .muted {
     color: var(--text-secondary);
-    font-size: 12px;
+    font-size: 13px;
   }
 
   .empty {
@@ -414,8 +442,8 @@
     flex: 1;
     min-height: 300px;
     border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--bg-secondary);
+    border-radius: var(--radius-lg);
+    background: var(--bg-card);
     overflow: hidden;
   }
 
@@ -424,8 +452,8 @@
   }
 
   .edge {
-    stroke: var(--border);
-    stroke-width: 1.4;
+    stroke: color-mix(in srgb, var(--text-secondary) 55%, transparent);
+    stroke-width: 1;
     transition: opacity .15s;
   }
 
@@ -442,25 +470,39 @@
     opacity: .5;
   }
 
+  .node.isolated text { fill: var(--text-secondary); }
+
   .node.dim {
     opacity: .25;
   }
 
   .node text {
-    font-size: 11px;
+    font-size: 12px;
+    text-anchor: middle;
     fill: var(--text-primary);
     pointer-events: none;
     user-select: none;
   }
 
   .label-bg {
-    fill: var(--bg-secondary);
+    fill: var(--bg-card);
     opacity: .85;
     pointer-events: none;
   }
 
-  .hint {
-    text-align: center;
+  .graph-foot {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 24px;
   }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 20px;
+  }
+
+  .legend .dimmed::before { opacity: .5; }
 
 </style>

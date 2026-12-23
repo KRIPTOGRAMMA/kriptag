@@ -17,6 +17,7 @@
   import ContextMenu, { type MenuItem } from "../lib/components/ContextMenu.svelte";
   import type { Note, NoteRevision } from "../lib/types";
   import { localDateKey, toLocalInput, localeTag } from "../lib/datetime";
+  import { stampLabel } from "../lib/taskDates";
   import { isTypingTarget, actionForKey, nextIndex, reconcileIndex } from "../lib/listnav";
   import { loadUiState, saveUiState, restoreOneOf } from "../lib/uistate";
   type EditorExports = { focus: () => void; formatBold: () => void; formatItalic: () => void; formatCode: () => void; formatHeading: () => void; formatChecklist: () => void; formatWikiLink: () => void; formatQuote: () => void; formatOrderedList: () => void; formatLink: () => void; insertTable: () => void; replaceRange: (from: number, to: number, text: string) => void; insertAtCursor: (text: string) => void };
@@ -38,7 +39,7 @@
   let renameToastTimeout: ReturnType<typeof setTimeout> | null = null;
   let zenMode = $state(false);
   // The list and the Trash are mutually exclusive, like the segmented toggle in Tasks.
-  let listSubView: "notes" | "trash" = $state("notes");
+  let listSubView = $state<"notes" | "trash">("notes");
   // "tiles" is an overview of ALL notes across the full width, with the editor
   // hidden: the list pane is 210px, and a grid of previews cannot live there.
   // Clicking a tile opens the note and returns to the list view — the grid is a
@@ -514,9 +515,19 @@
       { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   }
 
-  const linkedTask = $derived(
-    editLinkedTaskId ? taskStore.tasks.find(t => t.id === editLinkedTaskId) ?? null : null
-  );
+  const stamp = (iso: string) => stampLabel(iso, new Date(), i18n.lang);
+
+  const projectOf = (note: Note) => projectStore.projects.find(p => p.id === note.project_id) ?? null;
+
+  // Three places a note can be looked for, in one switch. They used to be two
+  // toggles stacked on each other, and the second one vanished with the first.
+  function showNotes(mode: "list" | "tiles") {
+    listSubView = "notes";
+    noteViewMode = mode;
+  }
+
+  // Without an editor beside it the list has the whole width to itself.
+  const wideList = $derived(listSubView === "trash" || noteStore.notes.length === 0);
 
   // --- AI auto-linking: "Suggest links" ---
   let aiEnabled = $state(false);
@@ -935,46 +946,40 @@ ${bodyHtml}
 
 <svelte:window onkeydown={onZenKeydown} />
 
-<div class="notes card" class:tiles-mode={tilesView} class:tile-note={tileNoteOpen && tilesView}>
+<div class="notes" class:tiles-mode={tilesMode} class:tile-note={tileNoteOpen && tilesView} class:wide-list={wideList && !zenMode}>
   <!-- The notes list -->
   <div class="list-pane">
     <div class="list-head">
-      <button class="btn-primary btn-sm" style="width:100%;" onclick={newNote}>{t("+ Новая заметка")}</button>
-      <button class="btn-ghost btn-sm" style="width:100%;" onclick={openDailyNote}><Icon name="calendar" size={12} /> {t("Сегодня")}</button>
-      <!-- Asking lives here rather than only behind Ctrl+K: the question "where
-           did I write about..." belongs to the section the notes are in, and a
-           palette-only entry is invisible to anyone who does not already know
-           the command exists. -->
-      <button class="btn-ghost btn-sm" style="width:100%;" onclick={() => showAsk = true}>
-        <Icon name="sparkles" size={12} /> {t("Спросить заметки")}
-      </button>
+      <h1 class="page-title">{t("Заметки")}</h1>
+      <span class="muted list-count">
+        {listSubView === "trash"
+          ? t("В корзине: {n}", { n: noteStore.deletedNotes.length })
+          : t("Всего: {n}", { n: noteStore.notes.length })}
+      </span>
+      <button class="btn-primary new-note" title={t("Новая заметка")} aria-label={t("Новая заметка")} onclick={newNote}><Icon name="plus" size={16} /></button>
+      <input class="filter-input" bind:value={noteFilter} placeholder={t("Поиск...")} />
       <div class="seg seg-list">
-        <button class:active={listSubView === "notes"} onclick={() => listSubView = "notes"}>{t("Заметки")}</button>
+        <button class:active={listSubView === "notes" && noteViewMode === "list"} onclick={() => showNotes("list")}>{t("Список")}</button>
+        <button class:active={listSubView === "notes" && noteViewMode === "tiles"} onclick={() => showNotes("tiles")}>{t("Плитки")}</button>
         <button class:active={listSubView === "trash"} onclick={() => { listSubView = "trash"; noteStore.loadDeleted(); }}>{t("Корзина")}</button>
       </div>
-      <!-- Only over the notes themselves: the Trash is a short list one restores
-           from, and a grid of previews there would suggest it is a place to browse. -->
+      <!-- The Trash is a short list one restores from; the filters do not act on it. -->
       {#if listSubView === "notes"}
-        <div class="seg seg-list">
-          <button class:active={noteViewMode === "list"} onclick={() => noteViewMode = "list"}>{t("Список")}</button>
-          <button class:active={noteViewMode === "tiles"} onclick={() => noteViewMode = "tiles"}>{t("Плитки")}</button>
+        <div class="filter-row">
+          <select bind:value={filterTag} class="filter-select" aria-label={t("Теги")}>
+            <option value="">{t("Все теги")}</option>
+            {#each allTags as t}
+              <option value={t}>#{t}</option>
+            {/each}
+          </select>
+          <select bind:value={filterProjectId} class="filter-select" aria-label={t("Проект")}>
+            <option value="">{t("Все проекты")}</option>
+            {#each projectStore.active as p (p.id)}
+              <option value={p.id}>{p.name}</option>
+            {/each}
+          </select>
         </div>
       {/if}
-      <input class="filter-input" bind:value={noteFilter} placeholder={t("Поиск...")} />
-      <div class="filter-row">
-        <select bind:value={filterTag} class="filter-select">
-          <option value="">{t("Все теги")}</option>
-          {#each allTags as t}
-            <option value={t}>#{t}</option>
-          {/each}
-        </select>
-        <select bind:value={filterProjectId} class="filter-select">
-          <option value="">{t("Все проекты")}</option>
-          {#each projectStore.active as p (p.id)}
-            <option value={p.id}>{p.name}</option>
-          {/each}
-        </select>
-      </div>
     </div>
 
     {#if selectedNoteIds.size > 0}
@@ -992,32 +997,34 @@ ${bodyHtml}
         {/if}
         <button class="btn-sm btn-danger" disabled={bulkNotesBusy} onclick={bulkDeleteNotes}>{t("Удалить")}</button>
         <span style="flex:1;"></span>
-        <button class="btn-icon" title={t("Снять выбор")} onclick={clearNoteSelection}>✕</button>
+        <button class="btn-icon" title={t("Снять выбор")} aria-label={t("Снять выбор")} onclick={clearNoteSelection}><Icon name="x" size={14} /></button>
       </div>
     {/if}
 
     {#if listSubView === "trash"}
-      <div class="empty-hint trash-hint">
-        {t("🗑 Удалённые заметки. Восстановить можно в любой момент, пока не нажато «Удалить навсегда».")}
-      </div>
+      <p class="view-hint">{t("Заметку можно восстановить в любой момент, пока она не удалена навсегда")}</p>
       {#if noteStore.deletedNotes.length === 0}
         <div class="empty">{t("Корзина пуста")}</div>
       {:else}
-        <ul class="note-list">
+        <ul class="note-list trash-list">
           {#each noteStore.deletedNotes as note (note.id)}
             <li class="note-row trashed">
-              <div class="note-item">
-                <div class="note-title">{note.title}</div>
-                <div class="note-date">{formatDate(note.updated_at)}</div>
-              </div>
-              <button class="btn-icon" title={t("Восстановить")} onclick={() => noteStore.restore(note.id)}>↩</button>
-              <button class="btn-icon btn-danger" title={t("Удалить навсегда")} onclick={() => noteStore.purge(note.id)}>✕</button>
+              <div class="note-title">{note.title}</div>
+              <span class="note-date">{stamp(note.updated_at)}</span>
+              <button class="btn-sm" title={t("Восстановить")} onclick={() => noteStore.restore(note.id)}>{t("Восстановить")}</button>
+              <button class="btn-icon btn-danger" title={t("Удалить навсегда")} aria-label={t("Удалить навсегда")} onclick={() => noteStore.purge(note.id)}><Icon name="trash" size={14} /></button>
             </li>
           {/each}
         </ul>
       {/if}
     {:else if noteStore.notes.length === 0}
-      <div class="empty">{t("Нет заметок")}</div>
+      <div class="empty empty-first">
+        <strong>{t("Заметок пока нет")}</strong>
+        <span>{t("Начните с заметки дня или с чистого листа")}</span>
+        <button onclick={openDailyNote}>{t("Заметка дня")}</button>
+      </div>
+    {:else if tilesMode}
+      <!-- The grid beside this pane shows the notes, or says that none match. -->
     {:else if filteredNotes.length === 0}
       <div class="empty">{t("Нет заметок по фильтру")}</div>
     {:else}
@@ -1031,32 +1038,47 @@ ${bodyHtml}
             data-note-index={i}
           >
             <button class="note-item" class:active={selectedId === note.id} onclick={(e) => onNoteRowClick(e, note)}>
-              <div class="note-title">{note.title}</div>
-              <div class="note-date">{formatDate(note.updated_at)}</div>
+              <span class="note-line">
+                <span class="note-title">{note.title}</span>
+                <span class="note-date">{stamp(note.updated_at)}</span>
+              </span>
+              <span class="note-preview">{tilePreview(note.content)}</span>
             </button>
-            <button
-              class="pin-btn"
-              class:pinned={note.pinned}
-              title={note.pinned ? t("Открепить") : t("Закрепить")}
-              onclick={(e) => togglePin(note, e)}
-            >
-              <Icon name="pin" size={13} />
-            </button>
-            <!-- The "quick slot" — not to be confused with pinning above. The pin
-                 raises a note to the top of the list, the bolt puts it under a
-                 global hotkey. Different icons and different labels precisely
-                 because the buttons sit next to each other. -->
-            <button
-              class="slot-btn"
-              class:pinned={pinnedStore.is("note", note.id)}
-              title={pinnedStore.is("note", note.id) ? t("Убрать из быстрого слота") : t("В быстрый слот (Ctrl+Shift+J)")}
-              onclick={(e) => { e.stopPropagation(); pinnedStore.toggle("note", note.id); }}
-            >
-              <Icon name="zap" size={13} />
-            </button>
+            <span class="row-actions">
+              <button
+                class="pin-btn"
+                class:pinned={note.pinned}
+                title={note.pinned ? t("Открепить") : t("Закрепить")}
+                onclick={(e) => togglePin(note, e)}
+              >
+                <Icon name="pin" size={13} />
+              </button>
+              <!-- The "quick slot" — not to be confused with pinning above. The pin
+                   raises a note to the top of the list, the bolt puts it under a
+                   global hotkey. Different icons and different labels precisely
+                   because the buttons sit next to each other. -->
+              <button
+                class="slot-btn"
+                class:pinned={pinnedStore.is("note", note.id)}
+                title={pinnedStore.is("note", note.id) ? t("Убрать из быстрого слота") : t("В быстрый слот (Ctrl+Shift+J)")}
+                onclick={(e) => { e.stopPropagation(); pinnedStore.toggle("note", note.id); }}
+              >
+                <Icon name="zap" size={13} />
+              </button>
+            </span>
           </li>
         {/each}
       </ul>
+    {/if}
+
+    <!-- Asking lives here rather than only behind Ctrl+K: the question "where did I
+         write about..." belongs to the section the notes are in, and a palette-only
+         entry is invisible to anyone who does not already know the command exists. -->
+    {#if listSubView === "notes"}
+    <div class="list-foot">
+      <button class="btn-ghost" onclick={openDailyNote}><Icon name="calendar" size={14} /> {t("Заметка дня")}</button>
+      <button class="btn-ghost" onclick={() => showAsk = true}><Icon name="sparkles" size={14} /> {t("Спросить заметки")}</button>
+    </div>
     {/if}
   </div>
 
@@ -1078,19 +1100,22 @@ ${bodyHtml}
         <div class="note-tiles">
           {#each filteredNotes as note (note.id)}
             <button class="note-tile" class:pinned={note.pinned} onclick={() => openFromTile(note)}>
-              <div class="tile-title">{note.title}</div>
-              <div class="tile-preview">{tilePreview(note.content)}</div>
-              <div class="tile-date">{formatDate(note.updated_at)}</div>
+              <span class="tile-head">
+                <span class="tile-title">{note.title}</span>
+                {#if note.pinned}<Icon name="pin" size={13} />{/if}
+              </span>
+              <span class="tile-preview">{tilePreview(note.content)}</span>
+              <span class="tile-foot">
+                {#if projectOf(note)}
+                  <span class="cat-label" style="--cat: {projectOf(note)!.color}"><span class="tile-project">{projectOf(note)!.name}</span></span>
+                {/if}
+                <span class="tile-date">{stamp(note.updated_at)}</span>
+              </span>
             </button>
           {/each}
         </div>
       {/if}
     {:else if !selected}
-      <!-- The window buttons float over the top-right corner (WindowControls is
-           position:fixed and transparent). With a note open .editor-head reserves
-           room for them; with none, this branch is all there is, so the reservation
-           has to live here too — otherwise the buttons sit on bare pane background
-           and read as covered by it. -->
       <div class="empty empty-editor">{t("Выберите заметку или создайте новую")}</div>
     {:else}
       <div class="editor-head">
@@ -1098,17 +1123,17 @@ ${bodyHtml}
              the list is right there, so there is nothing to go back TO. Escape
              does the same thing. -->
         {#if tileNoteOpen && tilesView}
-          <button class="btn-icon" title={t("К плиткам")} onclick={backToTiles}>
-            <Icon name="columns" />
+          <button class="btn-ghost back-btn" title={t("К плиткам")} onclick={backToTiles}>
+            <span class="back-chevron"><Icon name="chevron" size={14} /></span> {t("К плиткам")}
           </button>
         {/if}
-        <input class="title-input" bind:value={editTitle} oninput={scheduleSave} placeholder={t("Название")} />
-        {#if saving}
-          <span class="muted" style="font-size:11px;">{t("Сохранение…")}</span>
-        {/if}
+        <span class="muted save-state">
+          {saving ? t("Сохранение…") : t("Изменено {when}", { when: formatDate(selected.updated_at) })}
+        </span>
         {#if renameToast}
           <span class="rename-toast">{renameToast}</span>
         {/if}
+        <span style="flex:1;"></span>
         <!-- Six icons in a row used to sit directly under the three window buttons,
              at the same size and spacing: the two groups read as one strip and it
              was not clear which belonged to the note. Everything but zen mode now
@@ -1123,7 +1148,7 @@ ${bodyHtml}
             aria-label={t("Действия с заметкой")}
             aria-haspopup="menu"
             onclick={openNoteMenu}
-          >⋯</button>
+          ><Icon name="more" /></button>
         {/if}
         <!-- Zen stays outside the menu: it is the one action used while reading
              rather than while managing the note, and it has to toggle back from
@@ -1133,44 +1158,104 @@ ${bodyHtml}
         </button>
       </div>
 
-      {#if !zenMode && linkSuggestions && linkSuggestions.noteId === selectedId}
+      <input class="title-input" bind:value={editTitle} oninput={scheduleSave} placeholder={t("Название")} aria-label={t("Название")} />
+
+      {#if !zenMode}
+        <div class="editor-side">
+      <!-- What the note is attached to. A column of its own where the window has room
+           for one, a compact block under the title where it does not. -->
+        <div class="editor-meta">
+          <!-- A div, not a label: the control is a button, and a label wrapping it
+               would reopen the dropdown on every click of the caption.
+               "" stands in for null across the component boundary — Select works in
+               strings, while an unlinked note stores null. -->
+          <div class="meta-label">
+            <span>{t("Задача")}</span>
+            <Select
+              value={editLinkedTaskId ?? ""}
+              ariaLabel={t("Задача")}
+              onChange={(v) => { editLinkedTaskId = v || null; saveMeta(); }}
+              options={[
+                { value: "", label: t("— не привязана —") },
+                ...taskStore.activeTasks.map(x => ({ value: x.id, label: x.title })),
+              ]}
+            />
+          </div>
+          {#if projectStore.projects.length > 0}
+            <div class="meta-label">
+              <span>{t("Проект")}</span>
+              <Select
+                value={editProjectId ?? ""}
+                ariaLabel={t("Проект")}
+                onChange={(v) => { editProjectId = v || null; saveMeta(); }}
+                options={[
+                  { value: "", label: t("— без проекта —") },
+                  ...projectStore.active.map(p => ({ value: p.id, label: p.name })),
+                ]}
+              />
+            </div>
+          {/if}
+          <label class="meta-label">
+            <span>{t("Напоминание")}</span>
+            <span class="meta-reminder">
+              <input type="datetime-local" bind:value={editReminderAt} onchange={saveMeta} />
+              {#if editReminderAt}
+                <button class="btn-icon" title={t("Убрать напоминание")} aria-label={t("Убрать напоминание")} onclick={() => { editReminderAt = ""; saveMeta(); }}><Icon name="x" size={14} /></button>
+              {/if}
+            </span>
+          </label>
+
+          <div class="meta-label">
+            <span>{t("Теги")}</span>
+            <div class="tags">
+              {#each editTags as tag (tag)}
+                <span class="note-tag">
+                  #{tag}
+                  <button class="tag-remove" title={t("Убрать тег")} aria-label={t("Убрать тег")} onclick={() => removeTag(tag)}><Icon name="x" size={11} /></button>
+                </span>
+              {/each}
+              <input class="tag-input" bind:value={tagInput} onkeydown={onTagKeydown} placeholder={t("+ тег")} />
+            </div>
+          </div>
+        </div>
+      {#if linkSuggestions && linkSuggestions.noteId === selectedId}
         <div class="link-suggest">
           {#if linkSuggestions.error}
             <span class="alert" style="margin:0;">{tErr(linkSuggestions.error)}</span>
           {:else if linkSuggestions.titles.length === 0}
             <span class="muted">{t("Связей не найдено")}</span>
           {:else}
-            <span class="muted">{t("Связанные:")}</span>
+            <span class="muted">{t("ИИ предлагает связать")}</span>
             <!-- The loop variable is called title rather than t: a short `t` would
                  shadow the translation function inside the block. -->
             {#each linkSuggestions.titles as title (title)}
-              <button class="chip link-chip" onclick={() => acceptLinkSuggestion(title)} title="{t('Добавить связь')}: [[{title}]]">
-                + {title}
+              <button class="link-chip" onclick={() => acceptLinkSuggestion(title)} title="{t('Добавить связь')}: [[{title}]]">
+                {title} <Icon name="plus" size={12} />
               </button>
             {/each}
           {/if}
-          <button class="btn-icon" title={t("Закрыть")} onclick={() => linkSuggestions = null}>✕</button>
+          <button class="btn-icon" title={t("Закрыть")} onclick={() => linkSuggestions = null}><Icon name="x" size={14} /></button>
         </div>
       {/if}
 
       <!-- A list of rows rather than chips: the model's wording is long and almost
            always needs editing, and it did not fit into a chip. -->
-      {#if !zenMode && extractedTasks}
+      {#if extractedTasks}
         <div class="extracted">
           {#if extractedTasks.error}
             <span class="alert" style="margin:0;">{tErr(extractedTasks.error)}</span>
-            <button class="btn-icon" title={t("Закрыть")} onclick={closeExtractedTasks}>✕</button>
+            <button class="btn-icon" title={t("Закрыть")} onclick={closeExtractedTasks}><Icon name="x" size={14} /></button>
           {:else if extractedTasks.items.length === 0}
             <span class="muted">{t("Задач в заметке не найдено")}</span>
-            <button class="btn-icon" title={t("Закрыть")} onclick={closeExtractedTasks}>✕</button>
+            <button class="btn-icon" title={t("Закрыть")} onclick={closeExtractedTasks}><Icon name="x" size={14} /></button>
           {:else}
             <div class="extracted-head">
-              <span class="muted">{t("Задачи из заметки:")}</span>
+              <span class="muted">{t("Задачи из заметки")}</span>
               <button class="btn-sm" onclick={toggleAllExtracted} disabled={creatingExtractedTask}>
                 {extractedTasks.items.every((i) => i.checked) ? t("Снять все") : t("Выбрать все")}
               </button>
               <span style="flex:1;"></span>
-              <button class="btn-icon" title={t("Закрыть")} onclick={closeExtractedTasks}>✕</button>
+              <button class="btn-icon" title={t("Закрыть")} onclick={closeExtractedTasks}><Icon name="x" size={14} /></button>
             </div>
 
             <ul class="extracted-list">
@@ -1209,59 +1294,6 @@ ${bodyHtml}
           {/if}
         </div>
       {/if}
-
-      <!-- Meta: the task link and tags, hidden in zen mode -->
-      {#if !zenMode}
-        <div class="editor-meta">
-          <!-- A span, not a label: the control is a button, and a label wrapping it
-               would reopen the dropdown on every click of the caption.
-               "" stands in for null across the component boundary — Select works in
-               strings, while an unlinked note stores null. -->
-          <span class="meta-label">
-            {t("Задача:")}
-            <span class="meta-select">
-              <Select
-                value={editLinkedTaskId ?? ""}
-                ariaLabel={t("Задача:")}
-                onChange={(v) => { editLinkedTaskId = v || null; saveMeta(); }}
-                options={[
-                  { value: "", label: t("— не привязана —") },
-                  ...taskStore.activeTasks.map(x => ({ value: x.id, label: x.title })),
-                ]}
-              />
-            </span>
-          </span>
-          {#if projectStore.projects.length > 0}
-            <label class="meta-label">
-              {t("Проект:")}
-              <select bind:value={editProjectId} onchange={saveMeta}>
-                <option value={null}>{t("— без проекта —")}</option>
-                {#each projectStore.active as p (p.id)}
-                  <option value={p.id}>{p.name}</option>
-                {/each}
-              </select>
-            </label>
-          {/if}
-          {#if linkedTask}
-            <span class="chip"><Icon name="link" size={11} /> {linkedTask.title}</span>
-          {/if}
-          <label class="meta-label">
-            {t("Напоминание:")}
-            <input type="datetime-local" bind:value={editReminderAt} onchange={saveMeta} />
-            {#if editReminderAt}
-              <button class="btn-icon" title={t("Убрать напоминание")} onclick={() => { editReminderAt = ""; saveMeta(); }}>✕</button>
-            {/if}
-          </label>
-
-          <div class="tags">
-            {#each editTags as tag (tag)}
-              <span class="chip chip-tag">
-                #{tag}
-                <button class="tag-remove" onclick={() => removeTag(tag)}>×</button>
-              </span>
-            {/each}
-            <input class="tag-input" bind:value={tagInput} onkeydown={onTagKeydown} placeholder={t("+ тег")} />
-          </div>
         </div>
       {/if}
 
@@ -1321,11 +1353,11 @@ ${bodyHtml}
             {:else if selectionResult}
               {#if selectionResult.error}
                 <span class="alert" style="margin:0; padding:4px 8px;">{tErr(selectionResult.error)}</span>
-                <button class="btn-icon" title={t("Закрыть")} onclick={dismissSelectionResult}>✕</button>
+                <button class="btn-icon" title={t("Закрыть")} onclick={dismissSelectionResult}><Icon name="x" size={14} /></button>
               {:else}
                 <div class="selection-preview">{selectionResult.text}</div>
-                <button class="btn-icon" title={t("Заменить выделение")} onclick={acceptSelectionResult}>✓</button>
-                <button class="btn-icon" title={t("Отмена")} onclick={dismissSelectionResult}>✕</button>
+                <button class="btn-icon" title={t("Заменить выделение")} onclick={acceptSelectionResult}><Icon name="check" size={14} /></button>
+                <button class="btn-icon" title={t("Отмена")} onclick={dismissSelectionResult}><Icon name="x" size={14} /></button>
               {/if}
             {:else}
               <!-- No close button on the action list: the menu is tied to the
@@ -1334,7 +1366,7 @@ ${bodyHtml}
                    part of that action rather than as "close". The two states below
                    keep theirs — a result has to be dismissed explicitly. -->
               {#each Object.entries(SELECTION_ACTION_LABELS) as [action, label] (action)}
-                <button class="chip" onclick={() => runSelectionAction(action as SelectionAction)}>{label}</button>
+                <button class="selection-item" onclick={() => runSelectionAction(action as SelectionAction)}>{label}</button>
               {/each}
             {/if}
           </div>
@@ -1343,9 +1375,9 @@ ${bodyHtml}
 
       {#if !zenMode && backlinks.length > 0}
         <div class="backlinks">
-          <span class="backlinks-label">{t("Ссылаются сюда:")}</span>
+          <span class="backlinks-label">{t("Ссылаются сюда")}</span>
           {#each backlinks as b (b.id)}
-            <button class="backlink chip" onclick={() => selectNote(b)}>{b.title}</button>
+            <button class="backlink" onclick={() => selectNote(b)}><Icon name="link" size={12} /> {b.title}</button>
           {/each}
         </div>
       {/if}
@@ -1365,7 +1397,7 @@ ${bodyHtml}
 {#if revisionsOpen}
   <div class="backdrop" role="presentation" onclick={closeRevisions} onkeydown={(e) => e.key === "Escape" && closeRevisions()}>
     <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div class="dialog card revisions-dialog" role="dialog" onclick={(e) => e.stopPropagation()}>
+    <div class="dialog modal revisions-dialog" role="dialog" onclick={(e) => e.stopPropagation()}>
       <h3 class="dialog-title">{t("Версии заметки")}</h3>
 
       {#if revisions.length === 0}
@@ -1377,7 +1409,7 @@ ${bodyHtml}
               <li>
                 <button class="revision-item" class:active={viewingRevisionId === rev.id} onclick={() => viewRevision(rev)}>
                   <span>{formatDate(rev.created_at)}</span>
-                  <span class="muted" style="font-size:11px;">{t("{n} симв.", { n: rev.size })}</span>
+                  <span class="revision-size">{t("{n} симв.", { n: rev.size })}</span>
                 </button>
               </li>
             {/each}
@@ -1385,10 +1417,6 @@ ${bodyHtml}
           <div class="revision-preview">
             {#if viewingRevisionId}
               <pre>{viewingRevisionContent}</pre>
-              <button class="btn-primary btn-sm" disabled={revisionsBusy}
-                onclick={() => restoreRevision(revisions.find(r => r.id === viewingRevisionId)!)}>
-                {revisionsBusy ? t("Восстановление…") : t("Восстановить")}
-              </button>
             {:else}
               <span class="muted">{t("Выберите версию слева для просмотра")}</span>
             {/if}
@@ -1398,6 +1426,12 @@ ${bodyHtml}
 
       <div class="actions">
         <button class="btn-ghost" onclick={closeRevisions}>{t("Закрыть")}</button>
+        {#if viewingRevisionId}
+          <button class="btn-primary" disabled={revisionsBusy}
+            onclick={() => restoreRevision(revisions.find(r => r.id === viewingRevisionId)!)}>
+            {revisionsBusy ? t("Восстановление…") : t("Восстановить")}
+          </button>
+        {/if}
       </div>
     </div>
   </div>
@@ -1406,7 +1440,7 @@ ${bodyHtml}
 {#if summarizing || summaryResult}
   <div class="backdrop" role="presentation" onclick={closeSummary} onkeydown={(e) => e.key === "Escape" && closeSummary()}>
     <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div class="dialog card summary-dialog" role="dialog" onclick={(e) => e.stopPropagation()}>
+    <div class="dialog modal summary-dialog" role="dialog" onclick={(e) => e.stopPropagation()}>
       <h3 class="dialog-title">{t("Резюме заметки")}</h3>
       {#if summarizing}
         <p class="muted">{t("Сжимаю заметку…")}</p>
@@ -1416,10 +1450,11 @@ ${bodyHtml}
           <button class="btn-ghost" onclick={closeSummary}>{t("Закрыть")}</button>
         </div>
       {:else if summaryResult}
-        <button class="summary-text" title={t("Скопировать и закрыть")} onclick={copySummaryAndClose}>
-          {summaryResult.text}
-        </button>
-        <p class="muted" style="font-size:11px;">{summaryCopied ? t("Скопировано ✓") : t("Клик по тексту — скопировать и закрыть")}</p>
+        <div class="summary-text">{summaryResult.text}</div>
+        <div class="actions">
+          <button class="btn-ghost" onclick={closeSummary}>{t("Закрыть")}</button>
+          <button class="btn-primary" onclick={copySummaryAndClose}>{summaryCopied ? t("Скопировано") : t("Скопировать и закрыть")}</button>
+        </div>
       {/if}
     </div>
   </div>
@@ -1442,234 +1477,170 @@ ${bodyHtml}
     overflow: hidden;
   }
 
-  /* While the GRID is showing, the pane keeps its head — the search box and the
-     filters are what the grid is filtered BY, so hiding them would leave no way
-     to narrow it — but the row list below is dropped: it would duplicate the
-     grid. */
-  .notes.tiles-mode .note-list {
-    display: none;
-  }
-
-  /* With a note open from the grid the pane goes entirely: there is no grid left
-     to filter, and the point of opening from tiles is to read with the whole
-     window. Leaving the pane would keep 210px of search box beside a note the
-     user asked to see full width. */
-  .notes.tile-note .list-pane {
-    display: none;
-  }
-
-  .note-tiles {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-    gap: 10px;
-    padding: 12px;
-    overflow-y: auto;
-    align-content: start;
-    height: 100%;
-    box-sizing: border-box;
-  }
-
-  .note-tile {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    /* Fixed height so the grid stays a grid: tiles sized by their text turn the
-       rows into a ragged staircase and the eye loses the columns. */
-    height: 140px;
-    padding: 10px 12px;
-    text-align: left;
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    overflow: hidden;
-  }
-  .note-tile:hover {
-    border-color: var(--accent);
-  }
-  .note-tile.pinned {
-    border-left: 2px solid var(--accent);
-  }
-
-  .tile-title {
-    font-weight: 600;
-    font-size: 13px;
-    /* One line: a long title must not eat the preview it introduces. */
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .tile-preview {
-    flex: 1;
-    min-height: 0;
-    font-size: 12px;
-    color: var(--text-secondary);
-    line-height: 1.4;
-    /* Clamped to whole lines with an ellipsis. Plain overflow: hidden cut the
-       last line through the middle of the letters, which reads as a rendering
-       fault rather than as "there is more". */
-    display: -webkit-box;
-    -webkit-line-clamp: 4;
-    line-clamp: 4;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    /* The clamp limits LINES, the flex row limits HEIGHT, and they have to agree:
-       with flex: 1 the box was taller than four lines, so a fifth line rendered
-       below the ellipsis and was then cut by the tile. 4 x line-height, fixed. */
-    flex: none;
-    max-height: calc(4 * 1.4 * 12px);
-  }
-
-  .tile-date {
-    font-size: 11px;
-    color: var(--text-secondary);
-    /* Pushed to the bottom edge: the preview no longer stretches, so without
-       this the date would float right under a short note's text and sit at a
-       different height in every tile. */
-    margin-top: auto;
-  }
-
+  /* ===== The list pane ===== */
   .list-pane {
-    width: 210px;
-    min-width: 170px;
+    width: clamp(216px, 25vw, 320px);
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
     border-right: 1px solid var(--border);
-    background: var(--bg-secondary);
+    padding-top: 32px;
   }
 
   .list-head {
-    padding: 8px;
-    border-bottom: 1px solid var(--border);
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px 8px;
+    padding: 0 16px 12px;
   }
 
-  /* The toggle fills the column like the buttons above it, and the two halves
-     split it evenly. .seg is inline-flex by default, so it shrank to its labels
-     and sat short of the column's right edge — "Корзина" is the longer word, so
-     the halves came out uneven as well. */
-  .seg-list {
-    display: flex;
-  }
+  .page-title { font-size: 24px; }
+  .list-count { display: none; }
+  .new-note { display: inline-flex; padding: 7px; }
 
-  .seg-list button {
-    flex: 1;
-  }
+  .filter-input,
+  .seg-list,
+  .filter-row { grid-column: 1 / -1; }
 
-  .filter-input {
-    font-size: 12px;
-    padding: 4px 6px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--bg-primary);
-    color: var(--text-primary);
-    outline: none;
-    width: 100%;
-    box-sizing: border-box;
-  }
-  .filter-input:focus { border-color: var(--accent); }
+  /* The toggle fills the column like the fields around it. */
+  .seg-list { display: grid; }
+  .seg-list button { padding-inline: 4px; }
 
-  .filter-row {
-    display: flex;
-    gap: 4px;
-  }
+  .filter-input { width: 100%; }
+
+  .filter-row { display: flex; gap: 8px; }
 
   .filter-select {
-    font-size: 11px;
-    flex: 1;
-    padding: 2px 4px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--bg-primary);
-    color: var(--text-primary);
-  }
-
-  .empty-hint {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    color: var(--text-secondary);
-    padding: 8px 4px;
-  }
-
-  /* A trashed row is not clickable — it has no editor to open, only restore
-     and purge. So .note-item here is a plain div, not a button. */
-  .note-row.trashed .note-item {
     flex: 1;
     min-width: 0;
-    text-align: left;
-    opacity: 0.75;
-    padding: 6px 8px;
+    padding: 4px 6px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    text-overflow: ellipsis;
   }
+
+  .list-foot {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: auto;
+    padding: 8px;
+    border-top: 1px solid var(--border);
+  }
+
+  .list-foot button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 8px;
+    color: var(--text-secondary);
+  }
+  .list-foot button:hover { color: var(--text-primary); }
+
+  /* With the whole width to itself — the grid, the Trash, no notes yet — the
+     pane's head and foot lie down into one row. display: contents puts their
+     children into that row together, so the search, the switch and the daily note
+     are the same elements in either layout rather than a second copy. */
+  .notes.tiles-mode,
+  .notes.wide-list { flex-direction: column; }
+
+  .tiles-mode .list-pane,
+  .wide-list .list-pane {
+    width: auto;
+    border-right: none;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    align-content: flex-start;
+    gap: 8px;
+    padding: 32px 20px 0;
+  }
+
+  .wide-list .list-pane { flex: 1; min-height: 0; overflow-y: auto; }
+  .wide-list .editor-pane { display: none; }
+
+  .tiles-mode .list-head,
+  .wide-list .list-head,
+  .tiles-mode .list-foot,
+  .wide-list .list-foot { display: contents; }
+
+  .tiles-mode .list-count,
+  .wide-list .list-count { display: inline; margin: 0 auto 0 8px; font-size: 13px; }
+
+  .tiles-mode .filter-input,
+  .wide-list .filter-input { flex: 1 1 120px; max-width: 200px; }
+  .tiles-mode .filter-select,
+  .wide-list .filter-select { flex: none; width: 136px; }
+  .tiles-mode .seg-list button,
+  .wide-list .seg-list button { padding-inline: 10px; }
+
+  /* Two lines: what is shown, then what narrows it. The empty full-width item is
+     the line break. */
+  .tiles-mode .new-note,
+  .wide-list .new-note { order: 1; }
+  .tiles-mode .list-pane::before,
+  .wide-list .list-pane::before { content: ""; order: 2; flex: 0 0 100%; }
+  .tiles-mode .filter-row,
+  .wide-list .filter-row { order: 3; margin-right: auto; }
+  .tiles-mode .list-foot button,
+  .wide-list .list-foot button { order: 4; }
+
+  .wide-list .list-pane > :global(*:not(.list-head):not(.list-foot)),
+  .tiles-mode .bulk-notes-bar { order: 5; flex: 1 0 100%; }
+
+  /* With a note open from the grid the pane goes entirely: the point of opening
+     from tiles is to read with the whole window. */
+  .notes.tile-note .list-pane { display: none; }
 
   .note-list {
     list-style: none;
     margin: 0;
-    padding: 4px;
+    padding: 0 8px 8px;
     overflow-y: auto;
     flex: 1;
+    min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
   }
 
   .note-row {
-    display: flex;
-    align-items: center;
-    gap: 2px;
+    position: relative;
+    flex-shrink: 0;
     border-radius: var(--radius);
   }
 
-  .note-row.selected {
-    box-shadow: inset 3px 0 0 var(--accent);
-  }
+  .note-row.selected { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 
-  /* The keyboard cursor is an outline, not a fill: multi-select already owns the
-     left bar and the open note owns the background, so a third state needs its own
-     visual channel or the three become indistinguishable when they overlap. */
+  /* The keyboard cursor is an outline, not a fill: multi-select and the open note
+     both use the background, so a third state needs its own visual channel. */
   .note-row.kb-focused {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
   }
 
-  .bulk-notes-bar {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-    padding: 6px 4px;
-    margin-bottom: 6px;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .bulk-notes-count {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--accent);
-  }
-
   .note-item {
     display: block;
-    flex: 1;
-    min-width: 0;
+    width: 100%;
     text-align: left;
-    padding: 6px 8px;
+    padding: 8px;
     border: none;
-    border-radius: var(--radius);
     background: transparent;
   }
 
-  .note-item:hover { background: var(--bg-hover); }
+  .note-item:hover,
+  .note-item.active { background: var(--bg-hover); }
 
-  .note-item.active {
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  .note-line {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
   }
 
   .note-title {
+    flex: 1;
+    min-width: 0;
     font-size: 13px;
     font-weight: 500;
     white-space: nowrap;
@@ -1677,161 +1648,337 @@ ${bodyHtml}
     text-overflow: ellipsis;
   }
 
-  /* Pinning is a state of the note, not the user's current choice: weight only,
-     no colour, so it does not compete with the active row. */
-  .note-row.pinned .note-title { font-weight: 600; }
-  .note-item.active .note-title { color: var(--accent); }
-
-  .note-date {
-    font-size: 11px;
+  .note-date,
+  .tile-date {
+    font-family: var(--font-mono);
+    font-size: 12px;
     color: var(--text-secondary);
-    margin-top: 1px;
+    white-space: nowrap;
   }
 
-  .pin-btn {
-    flex-shrink: 0;
+  /* The right padding is where the pin and the bolt sit. Reserved always, or the
+     text would reflow under the pointer. min-height keeps an empty note's row as
+     tall as the rest. */
+  .note-preview {
+    display: block;
+    min-height: 18px;
+    padding-right: 52px;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .row-actions {
+    position: absolute;
+    right: 4px;
+    bottom: 5px;
+    display: flex;
+  }
+
+  .pin-btn,
+  .slot-btn {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
     padding: 0;
     border: none;
-    border-radius: var(--radius);
     background: transparent;
     color: var(--text-secondary);
     opacity: 0;
   }
 
-  .note-row:hover .pin-btn,
-  .pin-btn.pinned {
-    opacity: 1;
+  .note-row:hover .row-actions button,
+  .note-row:focus-within .row-actions button,
+  .row-actions button.pinned { opacity: 1; }
+
+  .row-actions button:hover,
+  .row-actions button.pinned { background: transparent; color: var(--text-primary); }
+
+  .bulk-notes-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 16px;
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 8px;
   }
 
-  /* The quick slot. Its own class rather than .pin-btn with a modifier: the
-     pinning e2e test looks for `.pin-btn` inside a row and fails on two
-     matches — rightly so, these are two different functions rather than
-     variants of one. The active colour is yellow rather than the accent:
-     the pin sits right beside it and is active in the accent colour, so the
-     same colour would blur the two together. */
-  .slot-btn {
-    flex-shrink: 0;
-    padding: 4px;
-    border: none;
-    border-radius: var(--radius);
-    background: transparent;
+  .bulk-notes-count { font-weight: 500; }
+
+  /* The Trash: rows with rules between them, like the one in Tasks. */
+  .view-hint { margin: 8px 0; color: var(--text-secondary); }
+
+  .trash-list {
+    padding: 0;
+    gap: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .note-row.trashed {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    padding: 8px 4px;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+  }
+
+  .empty-first {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 96px 16px;
+  }
+
+  .empty-first strong {
+    font-size: 18px;
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+
+  /* ===== The grid ===== */
+  .note-tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 16px;
+    padding: 16px 20px;
+    overflow-y: auto;
+    align-content: start;
+    height: 100%;
+  }
+
+  .note-tile {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    /* Fixed height so the grid stays a grid: tiles sized by their text turn the
+       rows into a ragged staircase and the eye loses the columns. */
+    height: 176px;
+    padding: 16px;
+    text-align: left;
+    background: var(--bg-card);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+  }
+
+  .tile-head,
+  .tile-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .tile-title {
+    flex: 1;
+    min-width: 0;
+    font-weight: 500;
+    font-size: 14px;
+    /* One line: a long title must not eat the preview it introduces. */
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Clamped to whole lines with an ellipsis: plain overflow: hidden cuts the last
+     line through the middle of its letters. The clamp limits LINES and max-height
+     limits HEIGHT, and the two have to agree (4 x line-height), or a fifth line
+     renders below the ellipsis. */
+  .tile-preview {
+    font-size: 13px;
+    line-height: 20px;
     color: var(--text-secondary);
-    opacity: 0;
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    flex: none;
+    max-height: 80px;
   }
 
-  .note-row:hover .slot-btn,
-  .slot-btn.pinned {
-    opacity: 1;
-  }
+  /* Pushed to the bottom edge, so it sits at one height in every tile. */
+  .tile-foot { margin-top: auto; }
+  .tile-date { margin-left: auto; }
+  .tile-project { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-  .slot-btn:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
-  }
+  /* ===== The editor ===== */
+  /* One grid whose children are the note's parts. Narrow, they stack in reading
+     order; with room, .editor-side becomes a column of its own (see the media
+     query below) without the markup changing.
 
-  /* The quick slot, the same as in Tasks. Was a literal #d9a441, which followed
-     neither the theme nor the chosen accent. */
-  .slot-btn.pinned {
-    color: var(--accent);
-  }
-
-  .pin-btn:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
-  }
-
-  .pin-btn.pinned {
-    color: var(--accent);
-  }
-
-  /* min-height: 0 down the whole column: each of these is a flex item whose
-     default min-height: auto would let it grow to its content instead of being
-     bounded by the window. The editor's scroller can only work if every ancestor
-     between it and .notes is allowed to shrink. */
+     min-height: 0 down the whole chain: a flex or grid item's default
+     min-height: auto would let it grow to its content instead of being bounded by
+     the window. The editor's scroller can only work if every ancestor between it
+     and .notes is allowed to shrink. */
   .editor-pane {
+    --pad: 32px;
+    --editor-size: 15px;
+    --editor-pad: 8px var(--pad) 32px;
     flex: 1;
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    min-width: 0;
     min-height: 0;
   }
 
-  .empty-editor {
-    margin: auto;
-  }
-
-  .editor-pane.zen {
-    position: fixed;
-    inset: 0;
-    z-index: 200;
-    background: var(--bg-primary);
-    padding: 24px clamp(16px, 10vw, 160px);
-  }
+  .empty-editor { margin: auto; }
 
   .editor-head {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border);
+    min-height: 32px;
+    margin-top: 32px;
+    padding: 0 calc(var(--pad) - 6px) 0 var(--pad);
   }
+
+  .save-state { font-size: 12px; white-space: nowrap; }
+
+  .back-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: -8px;
+    padding: 5px 8px;
+    color: var(--text-secondary);
+  }
+  .back-chevron { display: inline-flex; transform: rotate(180deg); }
 
   .title-input {
-    flex: 1;
-    font-size: 15px;
-    font-weight: 600;
+    flex-shrink: 0;
+    margin: 8px 0;
+    padding: 4px var(--pad);
+    font-size: 26px;
+    font-weight: 500;
+    line-height: 1.3;
     border: none;
-    outline: none;
+    border-radius: 0;
     background: transparent;
-    padding: 4px 0;
+    min-width: 0;
   }
-  .title-input:focus { outline: none; }
+  .title-input:focus,
+  .title-input:focus-visible { outline: none; }
 
-  .link-suggest {
+  .rename-toast {
+    font-size: 12px;
+    color: var(--text-primary);
+    white-space: nowrap;
+  }
+
+  .editor-side {
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    /* Shares its height with the text when stacked above it: a long list of found
+       tasks scrolls here rather than pushing the note out of the window. */
+    max-height: 45vh;
+    overflow-y: auto;
+    padding: 0 var(--pad) 12px;
+  }
+
+  .editor-meta {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 12px;
+  }
+
+  .meta-label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .meta-reminder { display: flex; align-items: center; gap: 4px; }
+  .meta-reminder input { flex: 1; min-width: 0; }
+
+  .tags {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
-    padding: 6px 12px;
-    border-bottom: 1px solid var(--border);
+    gap: 0 8px;
+    min-height: 31px;
   }
 
-  .link-chip {
+  .note-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    font-size: 13px;
+    color: var(--text-primary);
+    overflow-wrap: anywhere;
+  }
+
+  .tag-remove {
+    display: inline-flex;
     border: none;
-    cursor: pointer;
-    color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    background: transparent;
+    padding: 2px;
+    color: var(--text-secondary);
   }
+  .tag-remove:hover { background: transparent; color: var(--danger); }
 
-  /* Extracted tasks: a vertical list instead of a row of chips, because the
-     model's wording is long and a row shows it in full. */
+  .tag-input {
+    width: 64px;
+    border: none;
+    background: transparent;
+    padding: 2px 0;
+  }
+  .tag-input:focus,
+  .tag-input:focus-visible { outline: none; }
+
+  /* What the model proposes sits in a dashed frame: not part of the note yet. */
+  .link-suggest,
   .extracted {
-    padding: 6px 12px 8px;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .extracted-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
+    padding: 12px;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius);
+  }
+
+  .link-suggest > .btn-icon { margin-left: auto; }
+
+  .link-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+
+  .extracted-head,
+  .extracted-foot {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    width: 100%;
   }
 
   .extracted-list {
     list-style: none;
-    margin: 6px 0;
-    padding: 0;
-    /* the panel shares its height with the editor: a long list scrolls on its
-       own rather than pushing the note's text out of the window */
-    max-height: 30vh;
-    overflow-y: auto;
+    width: 100%;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 4px;
   }
 
   .extracted-row {
@@ -1842,41 +1989,115 @@ ${bodyHtml}
 
   /* Unticking dims the row, but the text stays readable and editable: the
      user may change their mind without retyping it. */
-  .extracted-row.off .extracted-title {
-    opacity: .5;
-  }
+  .extracted-row.off .extracted-title { opacity: .5; }
 
   .extracted-title {
     flex: 1;
     min-width: 0;
-    padding: 3px 6px;
-    font-size: 13px;
-    border: 1px solid transparent;
-    border-radius: var(--radius);
+    padding: 4px 6px;
+    border-color: transparent;
     background: transparent;
-    color: var(--text-primary);
   }
+  .extracted-title:hover { border-color: var(--border); }
+  .extracted-hint { font-size: 12px; }
 
-  .extracted-title:hover {
-    border-color: var(--border);
-  }
-
-  .extracted-title:focus {
-    border-color: var(--accent);
-    background: var(--bg-primary);
-    outline: none;
-  }
-
-  .extracted-foot {
+  .format-toolbar {
     display: flex;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+    gap: 4px;
+    padding: 4px calc(var(--pad) - 6px);
   }
 
-  .extracted-hint {
-    font-size: 11px;
+  .editor-body {
+    position: relative;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    min-width: 0;
+    min-height: 0;
   }
-  .link-chip:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+
+  .backlinks {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    max-height: 96px;
+    overflow-y: auto;
+    margin: 0 var(--pad);
+    padding: 12px 0;
+    border-top: 1px solid var(--border);
+  }
+
+  .backlinks-label { font-size: 12px; color: var(--text-secondary); }
+
+  .backlink {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border: none;
+    background: transparent;
+    text-align: left;
+  }
+
+  /* Room for a column beside the text: the note's fields move there and the text
+     gets the height back. Opened from the grid there is no list pane, so the same
+     room appears in a smaller window. */
+  @media (min-width: 1480px) {
+    .editor-pane:not(.zen):has(> .editor-side) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 312px;
+      grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+    }
+    .editor-pane:not(.zen) > .editor-head { grid-column: 1 / -1; }
+    .editor-pane:not(.zen) > :global(*) { grid-column: 1; }
+    .editor-pane:not(.zen) > .editor-side {
+      grid-column: 2;
+      grid-row: 2 / -1;
+      max-height: none;
+      padding: 16px var(--pad) 16px 0;
+    }
+    .editor-pane:not(.zen) .editor-meta { grid-template-columns: minmax(0, 1fr); }
+  }
+
+  @media (min-width: 1040px) {
+    .tile-note .editor-pane:not(.zen):has(> .editor-side) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 312px;
+      grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+    }
+    .tile-note .editor-pane:not(.zen) > :global(*) { grid-column: 1; }
+    .tile-note .editor-pane:not(.zen) > .editor-head { grid-column: 1 / -1; }
+    .tile-note .editor-pane:not(.zen) > .editor-side {
+      grid-column: 2;
+      grid-row: 2 / -1;
+      max-height: none;
+      padding: 16px var(--pad) 16px 0;
+    }
+    .tile-note .editor-pane:not(.zen) .editor-meta { grid-template-columns: minmax(0, 1fr); }
+  }
+
+  @media (max-width: 1000px) {
+    .editor-pane { --pad: 20px; }
+    .tiles-mode .filter-select,
+    .wide-list .filter-select { width: 104px; }
+  }
+
+  /* Zen: the text and nothing else, in a column narrow enough to read. */
+  .editor-pane.zen {
+    --pad: max(24px, calc((100vw - 680px) / 2));
+    --editor-size: 17px;
+    position: fixed;
+    inset: 0;
+    z-index: 200;
+    background: var(--bg-primary);
+  }
+  .zen .editor-head { padding: 0 20px; }
+  .zen .title-input { margin-top: 24px; font-size: 30px; }
 
   .selection-menu {
     position: fixed;
@@ -1886,22 +2107,28 @@ ${bodyHtml}
     flex-wrap: wrap;
     gap: 4px;
     max-width: 320px;
-    padding: 6px;
+    padding: 4px;
     border: 1px solid var(--border);
-    border-radius: var(--radius);
+    border-radius: var(--radius-lg);
     background: var(--bg-card);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.3);
     transform: translateY(8px);
   }
 
   /* Only the action list is a column. The other two states — "thinking" and a
-     result with ✓/✕ — are a single row by nature, and stretching them into a
-     column put the two buttons on separate full-width lines. */
+     result with its two buttons — are a single row by nature. */
   .selection-menu--actions {
     flex-direction: column;
     align-items: stretch;
     flex-wrap: nowrap;
-    width: 160px;
+    width: 176px;
+  }
+
+  .selection-item {
+    text-align: left;
+    border: none;
+    background: transparent;
+    padding: 5px 10px;
   }
 
   .selection-preview {
@@ -1912,111 +2139,7 @@ ${bodyHtml}
     white-space: pre-wrap;
   }
 
-  .rename-toast {
-    font-size: 11px;
-    padding: 2px 8px;
-    border-radius: var(--radius);
-    background: color-mix(in srgb, var(--accent) 15%, transparent);
-    color: var(--accent);
-    white-space: nowrap;
-  }
-
-  .format-toolbar {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    padding: 4px 10px;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .editor-meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 12px;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .meta-label {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    color: var(--text-secondary);
-  }
-
-  .meta-label select {
-    font-size: 12px;
-    max-width: 200px;
-    padding: 2px 6px;
-  }
-
-  /* The task link is a Select component; the project below is still a native
-     <select>. Same width so the two sit level in the meta row. */
-  .meta-select {
-    display: block;
-    width: 200px;
-  }
-
-  .tags {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    flex: 1;
-    min-width: 160px;
-    flex-wrap: wrap;
-  }
-
-  .tag-remove {
-    border: none;
-    background: transparent;
-    padding: 0;
-    font-size: 12px;
-    line-height: 1;
-    color: inherit;
-  }
-
-  .tag-input {
-    font-size: 12px;
-    border: none;
-    outline: none;
-    background: transparent;
-    width: 70px;
-    padding: 2px 4px;
-  }
-  .tag-input:focus { outline: none; }
-
-  .editor-body {
-    position: relative;
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    min-height: 0;
-  }
-
-  .backlinks {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 6px 12px;
-    border-top: 1px solid var(--border);
-  }
-
-  .backlinks-label {
-    font-size: 11px;
-    color: var(--text-secondary);
-  }
-
-  .backlink {
-    border: none;
-    cursor: pointer;
-    color: var(--accent);
-  }
-  .backlink:hover { text-decoration: underline; }
-
+  /* ===== Dialogs ===== */
   .backdrop {
     position: fixed;
     inset: 0;
@@ -2032,56 +2155,41 @@ ${bodyHtml}
     width: 100%;
     max-height: 90vh;
     overflow-y: auto;
-    padding: 18px 20px;
+    padding: 24px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 16px;
   }
 
-  .revisions-dialog {
-    max-width: 640px;
-  }
-
-  .summary-dialog {
-    max-width: 480px;
-  }
+  .revisions-dialog { max-width: 760px; }
+  .summary-dialog { max-width: 520px; }
 
   .summary-text {
-    display: block;
-    width: 100%;
-    text-align: left;
-    cursor: pointer;
     white-space: pre-wrap;
-    padding: 10px 12px;
-    border: none;
-    border-radius: var(--radius);
-    background: var(--bg-secondary);
-    color: var(--text-primary);
-    font: inherit;
+    overflow-wrap: anywhere;
+    font-size: 15px;
     line-height: 1.6;
+    user-select: text;
   }
-  .summary-text:hover { background: var(--bg-hover); }
 
   .dialog-title {
     margin: 0;
-    font-size: 15px;
-    font-weight: 700;
+    font-size: 18px;
+    font-weight: 500;
   }
 
   .revisions-body {
     display: grid;
-    grid-template-columns: 200px 1fr;
-    gap: 12px;
+    grid-template-columns: 240px minmax(0, 1fr);
+    gap: 16px;
     min-height: 280px;
   }
 
   .revisions-list {
     list-style: none;
-    margin: 0;
-    padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 2px;
     max-height: 340px;
     overflow-y: auto;
   }
@@ -2089,45 +2197,47 @@ ${bodyHtml}
   .revision-item {
     width: 100%;
     display: flex;
-    flex-direction: column;
-    gap: 2px;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
     text-align: left;
-    padding: 6px 8px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
+    padding: 8px;
+    border: none;
     background: transparent;
-    cursor: pointer;
-    font-size: 12px;
   }
+  .revision-item.active { background: var(--bg-hover); }
 
-  .revision-item.active {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  .revision-size {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
   }
 
   .revision-preview {
     display: flex;
     flex-direction: column;
-    gap: 8px;
     min-width: 0;
   }
 
   .revision-preview pre {
     flex: 1;
-    margin: 0;
-    padding: 10px;
+    padding: 16px;
     border: 1px solid var(--border);
     border-radius: var(--radius);
+    background: var(--bg-primary);
     overflow: auto;
     max-height: 340px;
+    font-family: inherit;
     white-space: pre-wrap;
-    word-break: break-word;
-    font-size: 12px;
+    overflow-wrap: anywhere;
   }
 
   .actions {
     display: flex;
     justify-content: flex-end;
-    margin-top: 4px;
+    gap: 8px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
   }
 </style>

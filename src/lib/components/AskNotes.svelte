@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "./Icon.svelte";
   // Ask-your-notes: one question, one answer, always with the notes it came from.
   //
   // A component of its own rather than a section of Notes.svelte, which is 1886
@@ -92,6 +93,7 @@
   <div class="modal panel ask-modal">
     <div class="ask-head">
       <h3>{t("Спросить заметки")}</h3>
+      <button class="btn-icon" title={t("Закрыть")} aria-label={t("Закрыть")} onclick={onClose}><Icon name="x" size={16} /></button>
     </div>
 
     <textarea
@@ -120,7 +122,7 @@
         <div class="ask-sources">
           <div class="ask-sources-title">{t("По заметкам")}</div>
           {#each sources as s (s.id)}
-            <button class="ask-source" onclick={() => onSelectNote(s.id)}>{s.title}</button>
+            <button class="ask-source" onclick={() => onSelectNote(s.id)}><Icon name="note" size={14} /> {s.title}</button>
           {/each}
         </div>
       {/if}
@@ -130,25 +132,25 @@
 
 <style>
   .ask-modal {
-    max-width: 560px;
-    padding: 16px;
+    max-width: 600px;
+    padding: 24px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 16px;
+  }
+  .ask-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
   }
   .ask-head h3 {
-    margin: 0;
-    font-size: 15px;
+    font-size: 18px;
+    font-weight: 500;
   }
   .ask-input {
     width: 100%;
     resize: vertical;
-    font: inherit;
-    padding: 8px 10px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--bg-secondary);
-    color: var(--text-primary);
+    padding: 8px 12px;
   }
   .ask-actions {
     display: flex;
@@ -156,41 +158,33 @@
   }
   .ask-answer {
     white-space: pre-wrap;
-    line-height: 1.5;
-    padding: 10px 12px;
-    border-radius: 8px;
-    background: var(--bg-card);
-    border: 1px solid var(--border);
+    overflow-wrap: anywhere;
+    font-size: 15px;
+    line-height: 1.6;
+    user-select: text;
   }
-  .ask-error {
-    margin: 0;
-    color: var(--danger);
-    font-size: 13px;
-  }
+  .ask-error { color: var(--danger); }
   .ask-sources {
     display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    align-items: center;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
   }
   .ask-sources-title {
-    font-size: 11px;
-    text-transform: uppercase;
+    font-size: 12px;
     color: var(--text-secondary);
-    width: 100%;
+    margin-bottom: 4px;
   }
   .ask-source {
-    font: inherit;
-    font-size: 12px;
-    padding: 3px 9px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: -8px;
+    padding: 6px 8px;
+    border: none;
     background: transparent;
-    color: var(--text-primary);
-    cursor: pointer;
-  }
-  .ask-source:hover {
-    border-color: var(--accent);
-    color: var(--accent);
+    text-align: left;
   }
 </style>
