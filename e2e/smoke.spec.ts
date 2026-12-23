@@ -355,7 +355,7 @@ test("настройки: булевы значения — свой тумбл�
   await page.getByRole("button", { name: "Настройки" }).click();
   await page.locator(".settings-tab", { hasText: "Уведомления" }).click();
 
-  const label = page.locator("label", { hasText: "Фокус-режим: авто-пауза уведомлений" });
+  const label = page.locator("label", { hasText: "Фокус-режим" });
   const sw = label.locator(".sw").first();
   const input = label.locator("input[type=checkbox]").first();
 
@@ -454,38 +454,36 @@ test("настройки: родных списков не осталось, у 
   // Набор цветов — свой листбокс, а не <select>, и это не должно откатиться.
   await expect(page.locator(".preset-select")).toHaveCount(1);
 
-  // У переключателя темы есть подпись, как у всего остального в этой панели.
-  // Одних отступов не хватило: «Язык» сверху и «Набор цветов» снизу подписаны,
-  // и безымянный ряд кнопок между ними читался как продолжение поля языка.
-  const themeLabel = page.locator(".sub-label", { hasText: "Тема" }).first();
-  await expect(themeLabel).toBeVisible();
+  // Каждая строка: подпись слева, поле справа на той же высоте. У темы подписи
+  // когда-то не было вовсе, и ряд кнопок читался как продолжение поля языка.
+  const rows = await page.evaluate(() =>
+    ["Язык", "Тема", "Набор цветов"].map(name => {
+      const title = [...document.querySelectorAll(".row-title")].find(e => e.textContent === name)!;
+      const row = title.closest(".row")!;
+      const mid = (e: Element) => { const r = e.getBoundingClientRect(); return r.top + r.height / 2; };
+      const ctl = row.lastElementChild!;
+      return { name, drift: Math.abs(mid(ctl) - mid(row)), right: Math.round(ctl.getBoundingClientRect().right) };
+    }));
+  for (const r of rows) expect(r.drift, `${r.name}: поле не на высоте строки`).toBeLessThan(2);
+  expect(new Set(rows.map(r => r.right)).size, "поля не стоят по одному правому краю").toBe(1);
+});
 
-  // Подпись оформлена и отбита так же, как соседняя «Набор цветов», иначе
-  // рядом стояли бы два заголовка одного уровня, выглядящие по-разному.
-  const rhythm = await page.evaluate(() => {
-    const lang = [...document.querySelectorAll("label.field")]
-      .find(l => l.textContent?.includes("Язык")) as HTMLElement;
-    const labels = [...document.querySelectorAll(".sub-label")] as HTMLElement[];
-    const theme = labels.find(l => l.textContent?.trim() === "Тема")!;
-    const preset = labels.find(l => l.textContent?.includes("Набор цветов"))!;
-    const seg = document.querySelector(".theme-seg") as HTMLElement;
-    const box = document.querySelector(".preset-select") as HTMLElement;
-    const r = (e: HTMLElement) => e.getBoundingClientRect();
-    const st = (e: HTMLElement) => {
-      const c = getComputedStyle(e);
-      return `${c.fontSize}/${c.color}`;
-    };
-    return {
-      langToLabel: Math.round(r(theme).top - r(lang).bottom),
-      themeLabelToControl: Math.round(r(seg).top - r(theme).bottom),
-      presetLabelToControl: Math.round(r(box).top - r(preset).bottom),
-      sameStyle: st(theme) === st(preset),
-    };
-  });
-  expect(rhythm.sameStyle, "подпись темы оформлена иначе, чем соседняя").toBe(true);
-  expect(rhythm.langToLabel, "подпись темы слиплась с полем языка").toBeGreaterThanOrEqual(8);
-  // Подпись должна принадлежать своему контролу, а не висеть между двумя.
-  expect(rhythm.themeLabelToControl).toBe(rhythm.presetLabelToControl);
+// Кнопка «Вернуть фон темы» расширяет строку цветов, и на узком окне подпись слева
+// сжималась до одного слова в строке.
+test("настройки: на узком окне поле не сжимает подпись строки", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 900 });
+  await withMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Настройки" }).click();
+  await choosePreset(page, "Nord");
+  await expect(page.getByRole("button", { name: "Вернуть фон темы" })).toBeVisible();
+
+  for (const tab of await page.locator(".settings-tab").all()) {
+    await tab.click();
+    const narrow = await page.locator(".settings .row:visible .row-text").evaluateAll(els =>
+      els.filter(e => e.getBoundingClientRect().width < 150).map(e => e.textContent!.trim()));
+    expect(narrow).toEqual([]);
+  }
 });
 
 // У главной кнопки по краю был виден шов. Причина не в градиенте, а в рамке:
@@ -2583,25 +2581,25 @@ test("домены: выключены по умолчанию, галочка �
   await page.getByRole("button", { name: "Настройки" }).click();
   // Мониторинг живёт на вкладке «Категории» (SECTION_TAB[3])
   await page.locator(".settings-tab", { hasText: "Категории" }).click();
-  const toggle = page.getByText("Разбивать браузерное время по сайтам");
+  const toggle = page.getByText("Время в браузере по сайтам");
   await expect(toggle).toBeVisible();
-  const cb = page.locator("label", { hasText: "Разбивать браузерное время" }).locator("input[type=checkbox]");
+  const cb = page.locator("label", { hasText: "Время в браузере по сайтам" }).locator("input[type=checkbox]");
   await expect(cb).not.toBeChecked(); // выкл по умолчанию
 
   // Явно сказано, что заголовок не сохраняется — формулировка часть фичи
   await expect(page.getByText(/только домен/i)).toBeVisible();
 
-  await flipSwitch(page, "Разбивать браузерное время");
+  await flipSwitch(page, "Время в браузере по сайтам");
   await expect(cb).toBeChecked();
   await waitSettingsSaved(page);
   await page.reload();
   await page.getByRole("button", { name: "Настройки" }).click();
   await page.locator(".settings-tab", { hasText: "Категории" }).click();
-  await expect(page.locator("label", { hasText: "Разбивать браузерное время" })
+  await expect(page.locator("label", { hasText: "Время в браузере по сайтам" })
     .locator("input[type=checkbox]")).toBeChecked();
 
   // Кнопка забывания собранного отвечает числом, а не молчит
-  await page.getByRole("button", { name: "Забыть собранные домены" }).click();
+  await page.getByRole("button", { name: "Забыть", exact: true }).click();
   await expect(page.getByText(/Очищено записей/)).toBeVisible();
 });
 
@@ -3058,7 +3056,7 @@ test("категории: создание в настройках, назнач
   await expect(sportInput).toHaveValue("Спорт");
 
   // создать задачу с этой категорией
-  await page.getByRole("button", { name: "Задачи" }).click();
+  await page.locator(".nav").getByRole("button", { name: "Задачи" }).click();
   await page.getByRole("button", { name: "+ Новая", exact: true }).click();
   await page.getByPlaceholder("Название задачи").fill("пробежка");
   await pickOption(page, page, "Категория", "Спорт");
@@ -3075,7 +3073,7 @@ test("категории: создание в настройках, назнач
   await sportRow.getByTitle("Удалить (задачи перейдут в «Другое»)").click();
   await expect(catSection.locator(".rule-row")).toHaveCount(6);
 
-  await page.getByRole("button", { name: "Задачи" }).click();
+  await page.locator(".nav").getByRole("button", { name: "Задачи" }).click();
   await expect(page.locator(".task-meta .cat-label", { hasText: "Другое" })).toBeVisible();
 });
 
@@ -3095,7 +3093,7 @@ test("лимиты категорий приложений: поле сохра�
 
   await page.getByRole("button", { name: "Настройки" }).click();
   await page.locator(".settings-tab", { hasText: "Категории" }).click();
-  const limitsLabel = page.getByText("Лимиты времени на категории (мин/день)");
+  const limitsLabel = page.getByText("Лимиты в день");
   await expect(limitsLabel).toBeVisible();
 
   const otherRow = page.locator(".limit-row", { hasText: "Другое" });
@@ -4058,13 +4056,13 @@ test("экспорт/импорт заметок в .md: roundtrip через п
 
   await page.getByRole("button", { name: "Настройки" }).click();
   await page.locator(".settings-tab", { hasText: "Данные" }).click();
-  await page.getByRole("button", { name: "Экспорт заметок (.md)" }).click();
+  await page.getByRole("button", { name: "Экспорт (.md)" }).click();
   await expect(page.getByText("Экспортировано заметок: 1")).toBeVisible();
 
   // Импорт из той же (мок-)папки: совпадение по названию не мёржится —
   // создаётся отдельная заметка (задокументированное поведение), поэтому
   // после импорта в списке две заметки с одинаковым названием.
-  await page.getByRole("button", { name: "Импорт заметок из папки" }).click();
+  await page.getByRole("button", { name: "Импорт из папки" }).click();
   await expect(page.getByText("Импортировано заметок: 1")).toBeVisible();
 
   await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
@@ -4466,7 +4464,7 @@ test("настройки: список локальных моделей — к�
   await expect(llmPicker.getByText("рекомендуется")).toBeVisible();
 
   // У каждой модели видно размер, требования по ОЗУ и описание
-  await expect(llmPicker.getByText(/ГБ · от \d+ ГБ ОЗУ/).first()).toBeVisible();
+  await expect(llmPicker.getByText(/ОЗУ от \d+ ГБ/).first()).toBeVisible();
   await expect(llmPicker.getByText("Самая быстрая и лёгкая")).toBeVisible();
 
   // Выбор другой модели переключает, какая скачается
@@ -4752,7 +4750,7 @@ test("настройки: свой пресет сохраняется, прим
 
   await setColor(bg, "#102030");
   await page.locator("input.preset-name").fill("Ночной");
-  await page.getByRole("button", { name: "Сохранить текущие цвета" }).click();
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
 
   // Набор появился, поле имени очистилось.
   await expect(page.getByText("Мои пресеты")).toBeVisible();
@@ -4783,7 +4781,7 @@ test("настройки: сохранённый пресет переживае
       el.dispatchEvent(new Event("input", { bubbles: true }));
     });
   await page.locator("input.preset-name").fill("Рабочий");
-  await page.getByRole("button", { name: "Сохранить текущие цвета" }).click();
+  await page.getByRole("button", { name: "Сохранить", exact: true }).click();
   await waitSettingsSaved(page);
 
   await page.reload();
@@ -5119,7 +5117,7 @@ test("прижатие быстрого окна: по умолчанию по �
   await page.getByRole("button", { name: "Настройки" }).click();
   await page.locator(".settings-tab", { hasText: "Хоткеи" }).click();
 
-  const label = "Прижимать окно быстрого ввода к краю экрана";
+  const label = "Окно быстрого ввода";
   const select = page.getByLabel(label);
   await expect(select).toContainText("По центру");
 
@@ -5143,17 +5141,17 @@ test("фокус-режим: тумблер в настройках сохран
 
   await page.getByRole("button", { name: "Настройки" }).click();
   await page.locator(".settings-tab", { hasText: "Уведомления" }).click();
-  const toggle = page.getByLabel("Фокус-режим: авто-пауза уведомлений на время помодоро-работы и активных тайм-блоков");
+  const toggle = page.getByLabel("Фокус-режим");
   await expect(toggle).toBeChecked();
 
-  await flipSwitch(page, "Фокус-режим: авто-пауза уведомлений");
+  await flipSwitch(page, "Фокус-режим");
   await expect(toggle).not.toBeChecked();
   await waitSettingsSaved(page);
 
   await page.reload();
   await page.getByRole("button", { name: "Настройки" }).click();
   await page.locator(".settings-tab", { hasText: "Уведомления" }).click();
-  await expect(page.getByLabel("Фокус-режим: авто-пауза уведомлений на время помодоро-работы и активных тайм-блоков")).not.toBeChecked();
+  await expect(page.getByLabel("Фокус-режим")).not.toBeChecked();
 });
 
 // Единственное уведомление, которое судит о том, чем человек занят прямо
@@ -5168,17 +5166,17 @@ test("уведомление «задача ждёт, а вы в другом п
 
   await page.getByRole("button", { name: "Настройки" }).click();
   await page.locator(".settings-tab", { hasText: "Уведомления" }).click();
-  const toggle = page.getByLabel("Напоминать, когда задача ждёт, а вы в приложении другой категории");
+  const toggle = page.getByLabel("Напоминать, если отвлеклись");
   await expect(toggle).not.toBeChecked();
 
-  await flipSwitch(page, "Напоминать, когда задача ждёт");
+  await flipSwitch(page, "Напоминать, если отвлеклись");
   await expect(toggle).toBeChecked();
   await waitSettingsSaved(page);
 
   await page.reload();
   await page.getByRole("button", { name: "Настройки" }).click();
   await page.locator(".settings-tab", { hasText: "Уведомления" }).click();
-  await expect(page.getByLabel("Напоминать, когда задача ждёт, а вы в приложении другой категории")).toBeChecked();
+  await expect(page.getByLabel("Напоминать, если отвлеклись")).toBeChecked();
 });
 
 test("экран «Сегодня»: показывает блок дня и дедлайны, клик по каждому ведёт в задачу", async ({ page }) => {
@@ -5489,7 +5487,7 @@ test("авто-очистка истории: настройка сохраня�
 
   await page.getByRole("button", { name: "Настройки" }).click();
   await page.locator(".settings-tab", { hasText: "Данные" }).click();
-  const input = page.getByLabel("Авто-очистка истории (мес., 0 — выкл)");
+  const input = page.getByLabel("Очистка истории");
   await expect(input).toHaveValue("0");
 
   await input.fill("6");
@@ -5498,7 +5496,7 @@ test("авто-очистка истории: настройка сохраня�
   await page.reload();
   await page.getByRole("button", { name: "Настройки" }).click();
   await page.locator(".settings-tab", { hasText: "Данные" }).click();
-  await expect(page.getByLabel("Авто-очистка истории (мес., 0 — выкл)")).toHaveValue("6");
+  await expect(page.getByLabel("Очистка истории")).toHaveValue("6");
 });
 
 test("канбан: доска встроена в Задачи через переключатель Список/Доска, drag меняет статус и запускает трекинг", async ({ page }) => {
@@ -7281,7 +7279,7 @@ test("ИИ-правила приложений: предложение не ме
   await page.getByRole("button", { name: "Настройки" }).click();
   await page.locator(".settings-tab", { hasText: "Категории" }).click();
 
-  await page.getByRole("button", { name: "Определить категории через ИИ" }).click();
+  await page.getByRole("button", { name: "Определить через ИИ" }).click();
 
   const suggestions = page.locator(".rule-suggestions");
   await expect(suggestions.locator("code", { hasText: "jetbrains-*" })).toBeVisible();
@@ -7310,7 +7308,7 @@ test("ИИ-правила приложений: снятая галочка не
   await page.goto("/");
   await page.getByRole("button", { name: "Настройки" }).click();
   await page.locator(".settings-tab", { hasText: "Категории" }).click();
-  await page.getByRole("button", { name: "Определить категории через ИИ" }).click();
+  await page.getByRole("button", { name: "Определить через ИИ" }).click();
 
   const suggestions = page.locator(".rule-suggestions");
   await expect(suggestions.locator(".suggestion-row")).toHaveCount(2);

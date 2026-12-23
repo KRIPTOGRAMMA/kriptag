@@ -934,7 +934,7 @@
       });
       if (!path) return;
       await api.exportData(path);
-      backupMsg = t("Экспорт завершён ✓");
+      backupMsg = t("Экспорт завершён");
     } catch (e) {
       error = String(e);
     }
@@ -1047,21 +1047,32 @@
   }
 </script>
 
-<div class="settings">
-  <h2 class="page-title" style="margin-bottom:14px;">{t("Настройки")}</h2>
+<!-- One line of the form: what it is on the left, its control on the right. -->
+{#snippet text(title: string, hint: string = "")}
+  <span class="row-text">
+    <span class="row-title">{title}</span>
+    {#if hint}<span class="hint">{hint}</span>{/if}
+  </span>
+{/snippet}
 
-  <input
-    type="search"
-    class="settings-search"
-    placeholder={t("Поиск по настройкам…")}
-    bind:value={searchQuery}
-    oninput={recomputeSearch}
-  />
+<div class="settings">
+  <div class="settings-head">
+    <h1 class="page-title">{t("Настройки")}</h1>
+    <div class="search-box">
+      <span class="search-icon"><Icon name="search" size={14} /></span>
+      <input
+        type="search"
+        class="settings-search"
+        placeholder={t("Поиск по настройкам…")}
+        bind:value={searchQuery}
+        oninput={recomputeSearch}
+      />
+    </div>
+  </div>
 
   <!-- seg + seg--underline provide the look; .settings-tabs remains for its own
        spacing and its wrap onto a second line. The .settings-tab name is left
-       alone: about 25 e2e tests select by it, and this change is purely
-       cosmetic. -->
+       alone: about 25 e2e tests select by it. -->
   <div class="settings-tabs seg seg--underline" role="tablist">
     {#each TABS as tab (tab.id)}
       <button
@@ -1079,52 +1090,48 @@
     <div class="alert">{error}</div>
   {/if}
 
-  <section class="card panel" class:hidden-by-search={sectionMatches[0] === false} class:hidden-by-tab={SECTION_TAB[0] !== activeTab} bind:this={sectionEls[0]}>
+  {#if searchQuery.trim() && !sectionMatches.some(Boolean)}
+    <div class="empty">{t("Ничего не найдено")}</div>
+  {/if}
+
+  <section class="panel" class:hidden-by-search={sectionMatches[0] === false} class:hidden-by-tab={SECTION_TAB[0] !== activeTab} bind:this={sectionEls[0]}>
     <h3 class="section-title">{t("Внешний вид")}</h3>
 
     <!-- Language: applied immediately, without "Save", just like the theme. For
          the language that matters more than for the theme: seeing the result
          before saving is the only way to tell you picked the right one. -->
-    <label class="field">
-      {t("Язык")}
-      <Select
-        value={settings.language}
-        ariaLabel={t("Язык")}
-        onChange={(v) => { settings!.language = v; i18n.set(v as Lang); }}
-        options={LANGS.map(l => ({ value: l.id, label: l.label }))}
-      />
+    <label class="row">
+      {@render text(t("Язык"))}
+      <span class="ctl select">
+        <Select
+          value={settings.language}
+          ariaLabel={t("Язык")}
+          onChange={(v) => { settings!.language = v; i18n.set(v as Lang); }}
+          options={LANGS.map(l => ({ value: l.id, label: l.label }))}
+        />
+      </span>
     </label>
 
-    <!-- The caption is what tells the toggle apart from the language field above
-         it. Spacing alone was not enough: everything else in this panel is
-         labelled ("Язык" above, "Набор цветов" below), so an unlabelled row of
-         buttons read as a continuation of the field before it.
-
-         .sub-label, the same element the accent presets use — a caption for a
-         control that is not a <label>-wrapped input. -->
-    <div class="sub-label theme-label">{t("Тема")}</div>
-    <!-- .seg rather than radio buttons: this is a three-way toggle, which is
-         exactly what the segmented control is for, and native radios are drawn by
-         the GTK theme in WebKitGTK — round, in system colours, past the tokens.
-         The same reason the selects and the subtask ticks had to be replaced. -->
-    <div class="seg theme-seg" role="radiogroup" aria-label={t("Тема")}>
-      {#each [["light", t("Светлая")], ["dark", t("Тёмная")], ["system", t("Системная")]] as [val, label] (val)}
-        <button
-          type="button"
-          role="radio"
-          aria-checked={settings.theme_mode === val}
-          class:active={settings.theme_mode === val}
-          onclick={() => { settings!.theme_mode = val as AppSettings["theme_mode"]; switchThemeMode(); }}
-        >{label}</button>
-      {/each}
+    <!-- .seg rather than radio buttons: native radios are drawn by the GTK theme in
+         WebKitGTK, in system colours, past the tokens. -->
+    <div class="row">
+      {@render text(t("Тема"))}
+      <div class="seg theme-seg" role="radiogroup" aria-label={t("Тема")}>
+        {#each [["light", t("Светлая")], ["dark", t("Тёмная")], ["system", t("Системная")]] as [val, label] (val)}
+          <button
+            type="button"
+            role="radio"
+            aria-checked={settings.theme_mode === val}
+            class:active={settings.theme_mode === val}
+            onclick={() => { settings!.theme_mode = val as AppSettings["theme_mode"]; switchThemeMode(); }}
+          >{label}</button>
+        {/each}
+      </div>
     </div>
 
-    <div class="sub-label">{t("Набор цветов")}</div>
-    <!-- A listbox rather than a native <select>: the swatch is half of
-         what a preset says, and <option> cannot carry one. Closing on focusout
-         covers both a click elsewhere and tabbing away, with no global listener
-         to leak. -->
-    <div class="preset-select" role="none" onfocusout={(e) => dropdownBlur(e, () => presetOpen = false)}
+    <div class="row">
+      {@render text(t("Набор цветов"))}
+      <div class="preset-select" role="none" onfocusout={(e) => dropdownBlur(e, () => presetOpen = false)}
          onkeydown={(e) => { if (e.key === "Escape" && presetOpen) { presetOpen = false; endPreview(); } }}>
       <button
         type="button"
@@ -1167,114 +1174,115 @@
         </ul>
       {/if}
     </div>
+    </div>
 
-    <!-- Saved sets. Shown below the built-in ones and only once something has
-         been saved: an empty list with a permanent name field would read as an
-         unfinished form. -->
+    <!-- Saved sets: only once something has been saved. -->
     {#if customPresets.length > 0}
-      <div class="sub-label" style="margin-top:12px;">{t("Мои пресеты")}</div>
-      <div class="preset-select" role="none" onfocusout={(e) => dropdownBlur(e, () => customOpen = false)}
-           onkeydown={(e) => { if (e.key === "Escape" && customOpen) { customOpen = false; endPreview(); } }}>
-        <button
-          type="button"
-          class="preset-trigger"
-          aria-haspopup="listbox"
-          aria-expanded={customOpen}
-          onclick={() => toggleDropdown(customOpen, (v) => customOpen = v)}
-          onkeydown={(e) => dropdownTriggerKey(e, () => customOpen = true, customOptionEls)}
-        >
-          <span class="swatch" style="background:{customPresets.length ? presetSwatch(customPresets[0]) : 'transparent'};"></span>
-          <span class="preset-trigger-name">{t("Выбрать набор")}</span>
-          <span class="preset-caret" aria-hidden="true">▾</span>
-        </button>
-
-        {#if customOpen}
-          <ul class="preset-list" role="listbox" tabindex="-1"
-              onkeydown={(e) => dropdownListKey(e, () => customOpen = false, customOptionEls)}
-              onmouseleave={endPreview}>
-            {#each customPresets as p, i (p.name)}
-              <li class="custom-option">
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected="false"
-                  class="preset-option"
-                  bind:this={customOptionEls[i]}
-                  onmouseenter={() => previewCustomPreset(p)}
-                  onfocus={() => previewCustomPreset(p)}
-                  onclick={() => chooseCustomPreset(p)}
-                >
-                  <span class="swatch" style="background:{presetSwatch(p)};"></span>
-                  {p.name}
-                </button>
-                <!-- Deletion lives in the row rather than behind a second click:
-                     a saved set is the user's own, and pruning the list is as
-                     ordinary here as picking from it. -->
-                <button
-                  type="button"
-                  class="option-del"
-                  title={t("Удалить пресет")}
-                  aria-label={t("Удалить пресет")}
-                  onclick={() => deleteCustomPreset(p.name)}
-                >✕</button>
-              </li>
-            {/each}
-          </ul>
-        {/if}
+      <div class="row">
+        {@render text(t("Мои пресеты"))}
+        <div class="preset-select" role="none" onfocusout={(e) => dropdownBlur(e, () => customOpen = false)}
+             onkeydown={(e) => { if (e.key === "Escape" && customOpen) { customOpen = false; endPreview(); } }}>
+          <button
+            type="button"
+            class="preset-trigger"
+            aria-haspopup="listbox"
+            aria-expanded={customOpen}
+            onclick={() => toggleDropdown(customOpen, (v) => customOpen = v)}
+            onkeydown={(e) => dropdownTriggerKey(e, () => customOpen = true, customOptionEls)}
+          >
+            <span class="swatch" style="background:{customPresets.length ? presetSwatch(customPresets[0]) : 'transparent'};"></span>
+            <span class="preset-trigger-name">{t("Выбрать набор")}</span>
+            <span class="preset-caret" aria-hidden="true">▾</span>
+          </button>
+  
+          {#if customOpen}
+            <ul class="preset-list" role="listbox" tabindex="-1"
+                onkeydown={(e) => dropdownListKey(e, () => customOpen = false, customOptionEls)}
+                onmouseleave={endPreview}>
+              {#each customPresets as p, i (p.name)}
+                <li class="custom-option">
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected="false"
+                    class="preset-option"
+                    bind:this={customOptionEls[i]}
+                    onmouseenter={() => previewCustomPreset(p)}
+                    onfocus={() => previewCustomPreset(p)}
+                    onclick={() => chooseCustomPreset(p)}
+                  >
+                    <span class="swatch" style="background:{presetSwatch(p)};"></span>
+                    {p.name}
+                  </button>
+                  <!-- Deletion lives in the row rather than behind a second click:
+                       a saved set is the user's own, and pruning the list is as
+                       ordinary here as picking from it. -->
+                  <button
+                    type="button"
+                    class="btn-icon option-del"
+                    title={t("Удалить пресет")}
+                    aria-label={t("Удалить пресет")}
+                    onclick={() => deleteCustomPreset(p.name)}
+                  ><Icon name="x" size={12} /></button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </div>
       </div>
     {/if}
 
-    <div class="preset-row" style="margin-top:8px;">
-      <input
-        type="text"
-        class="preset-name"
-        maxlength={MAX_NAME_LEN}
-        placeholder={t("Название набора")}
-        bind:value={presetName}
-        onkeydown={(e) => { if (e.key === "Enter") { e.preventDefault(); saveCurrentAsPreset(); } }}
-      />
-      <button
-        type="button"
-        class="btn-sm"
-        disabled={!presetName.trim() || (customPresets.length >= MAX_PRESETS && !customPresets.some(p => p.name === presetName.trim()))}
-        onclick={saveCurrentAsPreset}
-      >{t("Сохранить текущие цвета")}</button>
+    <div class="row">
+      {@render text(t("Цвета набора"), t("Панели, границы и текст выводятся из фона"))}
+      <div class="ctl main-colors">
+        {#each MAIN_COLORS as [key, label]}
+          <label class="check">
+            <input type="color"
+              value={colorSwatch(key, (settings as any)[key] ?? "", isDark, settings.color_bg)}
+              oninput={(e) => { (settings as any)[key] = e.currentTarget.value; previewTheme(); }}
+              class="color-input"
+              class:is-default={isDefaultColor((settings as any)[key] ?? "")} />
+            {label}
+          </label>
+        {/each}
+        <!-- The way back from a chosen ground. Without it the only exit is the reset
+             inside the disclosure, and someone whose light theme looks wrong after a
+             dark preset has no reason to look there. -->
+        {#if !isDefaultColor(settings.color_bg)}
+          <button type="button" onclick={resetBackground}>{t("Вернуть фон темы")}</button>
+        {/if}
+      </div>
     </div>
 
-    <div class="color-grid">
-      {#each MAIN_COLORS as [key, label]}
-        <label class="check">
-          <input type="color"
-            value={colorSwatch(key, (settings as any)[key] ?? "", isDark, settings.color_bg)}
-            oninput={(e) => { (settings as any)[key] = e.currentTarget.value; previewTheme(); }}
-            class="color-input"
-            class:is-default={isDefaultColor((settings as any)[key] ?? "")} />
-          {label}
-        </label>
-      {/each}
+    <div class="row">
+      {@render text(t("Свой набор"), t("Сохранит текущие цвета под этим именем"))}
+      <div class="ctl">
+        <input
+          type="text"
+          class="preset-name"
+          maxlength={MAX_NAME_LEN}
+          placeholder={t("Название набора")}
+          bind:value={presetName}
+          onkeydown={(e) => { if (e.key === "Enter") { e.preventDefault(); saveCurrentAsPreset(); } }}
+        />
+        <button
+          type="button"
+          disabled={!presetName.trim() || (customPresets.length >= MAX_PRESETS && !customPresets.some(p => p.name === presetName.trim()))}
+          onclick={saveCurrentAsPreset}
+        >{t("Сохранить")}</button>
+      </div>
     </div>
-
-    <p class="hint">{t("Сайдбар, карточки, границы и текст выводятся из фона — они всегда согласованы между собой.")}</p>
-
-    <!-- The way back from a chosen ground. Without it the only exit is the reset
-         inside the disclosure, and someone whose light theme looks wrong after a
-         dark preset has no reason to look there. -->
-    {#if !isDefaultColor(settings.color_bg)}
-      <button type="button" class="btn-sm" style="margin-top:8px;" onclick={resetBackground}>
-        {t("Вернуть фон темы")}
-      </button>
-    {/if}
 
     <!-- The disclosure holds the overrides of the derived stack. Text and
          borders in particular: breaking either one costs readability outright,
          and unlike the accent or the background they are rarely what someone
          came here to change. -->
     <details class="advanced-colors">
-      <summary>{t("Продвинутые настройки цвета")}</summary>
-      <p class="hint" style="margin-top:8px;">{t("Пунктир — значение выводится из фона. Заданный цвет заменяет выведенное только для этого элемента.")}</p>
+      <summary>{t("Продвинутые настройки цвета")}<span class="caret"><Icon name="chevron" /></span></summary>
+      <p class="hint">{t("Пунктир — значение выводится из фона. Заданный цвет заменяет выведенное только для этого элемента.")}</p>
 
       {#each ADVANCED_GROUPS as group}
-        <div class="sub-label" style="margin-top:12px;">{group.title}</div>
+        <div class="sub-label">{group.title}</div>
         <div class="color-grid">
           {#each group.colors as [key, label]}
             <label class="check">
@@ -1287,64 +1295,76 @@
               <!-- Per-field reset: without it the only way back from one bad pick
                    is to clear every colour at once. -->
               {#if !isDefaultColor((settings as any)[key] ?? "")}
-                <button type="button" class="unset-btn"
+                <button type="button" class="btn-icon unset-btn"
                   title={t("Вернуть выведенное значение")}
                   aria-label={t("Вернуть выведенное значение")}
-                  onclick={() => { (settings as any)[key] = ""; previewTheme(); }}>✕</button>
+                  onclick={() => { (settings as any)[key] = ""; previewTheme(); }}><Icon name="undo" size={12} /></button>
               {/if}
             </label>
           {/each}
         </div>
       {/each}
 
-      <button type="button" class="btn-sm" style="margin-top:12px;" onclick={resetColors}>{t("Сбросить к дефолту")}</button>
+      <button type="button" onclick={resetColors}>{t("Сбросить к дефолту")}</button>
     </details>
 
-    <label class="check" style="margin-top:12px;">
-      <Switch bind:checked={settings.show_subtasks_expanded} />{t("Показывать подзадачи в списке задач развёрнутыми")}</label>
+    <label class="row">
+      {@render text(t("Подзадачи развёрнуты"), t("В списке задач"))}
+      <Switch bind:checked={settings.show_subtasks_expanded} ariaLabel={t("Подзадачи развёрнуты")} />
+    </label>
   </section>
 
-  <section class="card panel" class:hidden-by-search={sectionMatches[1] === false} class:hidden-by-tab={SECTION_TAB[1] !== activeTab} bind:this={sectionEls[1]}>
+  <section class="panel" class:hidden-by-search={sectionMatches[1] === false} class:hidden-by-tab={SECTION_TAB[1] !== activeTab} bind:this={sectionEls[1]}>
     <h3 class="section-title">{t("ИИ-провайдер")}</h3>
 
-    <label class="field">
-      <span class="label">{t("Провайдер")}</span>
-      <Select
-        value={settings.ai_provider}
-        ariaLabel={t("Провайдер")}
-        onChange={(v) => (settings!.ai_provider = v as AppSettings["ai_provider"])}
-        options={PROVIDERS.map(p => ({ value: p.value, label: p.label }))}
-      />
+    <label class="row">
+      {@render text(t("Провайдер"),
+        settings.ai_provider === "none" ? ""
+        : settings.ai_provider === "local" ? t("Запросы не покидают этот компьютер")
+        : t("Запросы уходят на серверы {name}", { name: PROVIDERS.find(p => p.value === settings!.ai_provider)?.label ?? "" }))}
+      <span class="ctl wide">
+        <Select
+          value={settings.ai_provider}
+          ariaLabel={t("Провайдер")}
+          onChange={(v) => (settings!.ai_provider = v as AppSettings["ai_provider"])}
+          options={PROVIDERS.map(p => ({ value: p.value, label: p.label }))}
+        />
+      </span>
     </label>
 
     {#if settings.ai_provider !== "none"}
-      <label class="check" style="margin-top:10px;">
-        <Switch bind:checked={settings.ai_fallback} />{t("Автопереключение: при ошибке или недоступности пробовать других доступных провайдеров")}</label>
+      <label class="row">
+        {@render text(t("Автопереключение"), t("При ошибке пробовать других доступных провайдеров"))}
+        <Switch bind:checked={settings.ai_fallback} ariaLabel={t("Автопереключение")} />
+      </label>
     {/if}
 
     <!-- One settings block whose fields depend on the chosen provider, not two
          parallel duplicating blocks as there were with the radio list. -->
     {#if settings.ai_provider === "openai" || settings.ai_provider === "anthropic"}
       {@const isOpenai = settings.ai_provider === "openai"}
-      <div class="stack" style="margin-top:12px;">
-        <label class="field">
-          <span class="label">API Key
-            {#if isOpenai ? settings.openai_key : settings.anthropic_key}
-              {#if isOpenai ? settings.openai_in_keyring : settings.anthropic_in_keyring}
-                <span class="key-ok"><Icon name="lock" size={11} /> keyring</span>
-              {:else}
-                <span class="key-warn">{t("⚠ БД (keyring недоступен)")}</span>
-              {/if}
-            {/if}
-          </span>
+      {@const hasKey = !!(isOpenai ? settings.openai_key : settings.anthropic_key)}
+      {@const inKeyring = isOpenai ? settings.openai_in_keyring : settings.anthropic_in_keyring}
+      <label class="row">
+        <span class="row-text">
+          <span class="row-title">{t("Ключ API")}</span>
+          {#if hasKey && inKeyring}
+            <span class="hint">{t("Лежит в системном хранилище ключей (keyring)")}</span>
+          {:else if hasKey}
+            <span class="hint hint-warn">{t("Лежит в базе приложения: keyring недоступен")}</span>
+          {/if}
+        </span>
+        <span class="ctl wide">
           {#if isOpenai}
             <input type="password" bind:value={settings.openai_key} placeholder="sk-..." />
           {:else}
             <input type="password" bind:value={settings.anthropic_key} placeholder="sk-ant-..." />
           {/if}
-        </label>
-        <label class="field">
-          <span class="label">{t("Модель")}</span>
+        </span>
+      </label>
+      <label class="row">
+        {@render text(t("Модель"))}
+        <span class="ctl wide">
           {#if isOpenai}
             <Select
               value={settings.openai_model}
@@ -1367,96 +1387,100 @@
               ]}
             />
           {/if}
-        </label>
-      </div>
+        </span>
+      </label>
     {:else if settings.ai_provider === "local"}
-      <div style="margin-top:12px;">
-        <p class="muted" style="font-size:12px;margin:0 0 10px 0;">{t("Локальная модель хранится в")}<code>{modelPath ?? "…"}</code>
-        </p>
-        <ModelDownloader />
-      </div>
+      <h4 class="group-title">{t("Локальная модель")}</h4>
+      <p class="hint lead">{t("Файл модели:")} <code>{modelPath ?? "…"}</code></p>
+      <ModelDownloader />
     {/if}
   </section>
 
-  <section class="card panel" class:hidden-by-search={sectionMatches[2] === false} class:hidden-by-tab={SECTION_TAB[2] !== activeTab} bind:this={sectionEls[2]}>
+  <section class="panel" class:hidden-by-search={sectionMatches[2] === false} class:hidden-by-tab={SECTION_TAB[2] !== activeTab} bind:this={sectionEls[2]}>
     <h3 class="section-title">{t("Режим работы")}</h3>
-    <Select
-      value={settings.work_mode}
-      ariaLabel={t("Режим работы")}
-      onChange={(v) => (settings!.work_mode = v as AppSettings["work_mode"])}
-      options={[
-        { value: "Light", label: t("Light — обычный режим") },
-        { value: "Focus", label: t("Focus — без уведомлений") },
-        { value: "Study", label: t("Study — помодоро-сессии (25/5)") },
-      ]}
-    />
-    <p class="hint">{t("Применяется сразу после сохранения.")}</p>
+    <label class="row">
+      {@render text(t("Режим"),
+        settings.work_mode === "Focus" ? t("Без уведомлений")
+        : settings.work_mode === "Study" ? t("Помидоры: работа и перерыв по очереди")
+        : t("Обычный режим с уведомлениями"))}
+      <span class="ctl select">
+        <Select
+          value={settings.work_mode}
+          ariaLabel={t("Режим работы")}
+          onChange={(v) => (settings!.work_mode = v as AppSettings["work_mode"])}
+          options={["Light", "Focus", "Study"].map(m => ({ value: m, label: m }))}
+        />
+      </span>
+    </label>
 
     {#if settings.work_mode === "Study"}
-      <div class="pair" style="margin-top:10px;">
-        <label class="field">
-          <span class="label">{t("Рабочий блок (мин)")}</span>
-          <input type="number" min="1" max="120" bind:value={settings.pomodoro_work_mins} />
-        </label>
-        <label class="field">
-          <span class="label">{t("Перерыв (мин)")}</span>
-          <input type="number" min="1" max="60" bind:value={settings.pomodoro_break_mins} />
-        </label>
-      </div>
-      <p class="hint">{t("Применяется при следующем входе в режим Study.")}</p>
+      <label class="row">
+        {@render text(t("Рабочий блок"), t("Действует со следующего входа в Study"))}
+        <span class="ctl">
+          <input class="num" type="number" min="1" max="120" bind:value={settings.pomodoro_work_mins} />
+          <span class="unit">{t("мин")}</span>
+        </span>
+      </label>
+      <label class="row">
+        {@render text(t("Перерыв"), t("Действует со следующего входа в Study"))}
+        <span class="ctl">
+          <input class="num" type="number" min="1" max="60" bind:value={settings.pomodoro_break_mins} />
+          <span class="unit">{t("мин")}</span>
+        </span>
+      </label>
     {/if}
   </section>
 
-  <section class="card panel" class:hidden-by-search={sectionMatches[3] === false} class:hidden-by-tab={SECTION_TAB[3] !== activeTab} bind:this={sectionEls[3]}>
+  <section class="panel" class:hidden-by-search={sectionMatches[3] === false} class:hidden-by-tab={SECTION_TAB[3] !== activeTab} bind:this={sectionEls[3]}>
     <h3 class="section-title">{t("Мониторинг")}</h3>
-    <div class="pair">
-      <label class="field">
-        <span class="label">{t("Порог простоя (сек, мин. 60)")}</span>
-        <input type="number" min="60" bind:value={settings.idle_threshold_secs} />
-      </label>
-      <label class="field">
-        <span class="label">{t("Интервал логирования (сек, 10–600)")}</span>
-        <input type="number" min="10" max="600" bind:value={settings.log_interval_secs} />
-      </label>
-    </div>
-    <p class="hint">{t("Применяется после перезапуска приложения.")}</p>
+    <label class="row">
+      {@render text(t("Порог простоя"), t("Не меньше 60 секунд. Действует после перезапуска"))}
+      <span class="ctl">
+        <input class="num" type="number" min="60" bind:value={settings.idle_threshold_secs} />
+        <span class="unit">{t("сек")}</span>
+      </span>
+    </label>
+    <label class="row">
+      {@render text(t("Интервал записи"), t("От 10 до 600 секунд. Действует после перезапуска"))}
+      <span class="ctl">
+        <input class="num" type="number" min="10" max="600" bind:value={settings.log_interval_secs} />
+        <span class="unit">{t("сек")}</span>
+      </span>
+    </label>
     {#if trackingMode}
-      <p class="hint">
-        <!-- The source is named by the backend, not spelled out here: there are
-             three of them (ext-idle-notify on Wayland, MIT-SCREEN-SAVER on X11,
-             GetLastInputInfo on Windows) and this text used to hardcode the
-             first, which made it wrong on the other two. -->
-        {t("Режим трекинга")}: {trackingMode === "extended"
-          ? `${t("расширенный — системный простой/возврат")}${trackingSource ? ` (${trackingSource})` : ""}`
-          : t("базовый — только ввод в окне приложения")}
-        {windowTracking ? ` · ${t("приложения")}: ${windowTracking}` : ""}
-      </p>
+      <!-- The source is named by the backend, not spelled out here: there are
+           three of them (ext-idle-notify on Wayland, MIT-SCREEN-SAVER on X11,
+           GetLastInputInfo on Windows) and this text used to hardcode the
+           first, which made it wrong on the other two. -->
+      <div class="row">
+        {@render text(t("Режим трекинга"),
+          (trackingMode === "extended"
+            ? `${t("расширенный — системный простой/возврат")}${trackingSource ? ` (${trackingSource})` : ""}`
+            : t("базовый — только ввод в окне приложения"))
+          + (windowTracking ? `, ${t("приложения")}: ${windowTracking}` : ""))}
+      </div>
     {/if}
 
     <!-- Domains: shown in the same place window tracking works — without a
-         provider there is nowhere to read a title from and the checkbox would be
+         provider there is nowhere to read a title from and the switch would be
          dead. The wording is deliberately blunt: the user must understand what
          will actually start happening rather than see an innocuous "improve the
          statistics". -->
     {#if windowTracking}
-      <label class="option" style="margin-top:12px;align-items:flex-start;">
-        <Switch bind:checked={settings.track_domains} />
-        <span>{t("Разбивать браузерное время по сайтам")}
-          <br /><small class="hint" style="margin:0;">
-            {t("Требует чтения заголовков окон браузера. В базу сохраняется")}
-            <b>{t("только домен")}</b> {t("(github.com), сам заголовок — название вкладки, поисковый запрос — не сохраняется никогда. Выключено по умолчанию.")}
-          </small>
-        </span>
+      <label class="row">
+        {@render text(t("Время в браузере по сайтам"), t("Читает заголовки окон браузера, а сохраняет только домен, например github.com. Название вкладки и поисковый запрос не сохраняются никогда"))}
+        <Switch bind:checked={settings.track_domains} ariaLabel={t("Время в браузере по сайтам")} />
       </label>
-      {#if domainCleared !== null}
-        <p class="hint">{t("Очищено записей: {n}", { n: domainCleared })}</p>
-      {/if}
-      <button class="btn-sm" style="margin-top:6px;" onclick={clearDomains}>{t("Забыть собранные домены")}</button>
+      <div class="row">
+        {@render text(t("Собранные домены"), domainCleared !== null ? t("Очищено записей: {n}", { n: domainCleared }) : "")}
+        <button onclick={clearDomains}>{t("Забыть")}</button>
+      </div>
 
-      <div class="sub-label" style="margin-top:12px;">{t("Категории приложений (класс окна → категория)")}</div>
+      <h4 class="group-title">{t("Категории приложений")}</h4>
+      <p class="hint lead">{t("Класс окна и его категория. Срабатывает первое совпавшее правило,")} <code>*</code> {t("заменяет любую часть. Приложения без правила попадают в «Другое»")}</p>
       {#each appRules as rule, i}
         <div class="rule-row">
-          <input bind:value={rule.pattern} placeholder={t("класс окна, напр. jetbrains-*")} />
+          <input class="mono" bind:value={rule.pattern} placeholder={t("класс окна, напр. jetbrains-*")} />
           <span class="rule-cat">
             <Select
               value={rule.category}
@@ -1465,22 +1489,24 @@
               options={RULE_CATEGORIES.map(c => ({ value: c.value, label: c.label }))}
             />
           </span>
-          <button class="btn-icon btn-danger" title={t("Удалить правило")}
-            onclick={() => appRules = appRules.filter((_, j) => j !== i)}>✕</button>
+          <button class="btn-icon" title={t("Удалить правило")} aria-label={t("Удалить правило")}
+            onclick={() => appRules = appRules.filter((_, j) => j !== i)}><Icon name="trash" /></button>
         </div>
       {/each}
-      <button class="btn-sm" onclick={() => appRules = [...appRules, { pattern: "", category: "Work" }]}>{t("+ Правило")}</button>
- <p class="hint">{t("Первое совпавшее правило выигрывает;")}<code>*</code>{t("— любая подстрока. Приложения без правила попадают в «Другое». Применяется после «Сохранить».")}</p>
-
-      <!-- Suggest-then-confirm: the model proposes, the rules appear in the list
-           above only by an explicit click. Hidden when AI is off — the same
-           capability detection as the other AI buttons. -->
+      <div class="buttons">
+        <button onclick={() => appRules = [...appRules, { pattern: "", category: "Work" }]}>{t("Добавить правило")}</button>
+        <!-- Suggest-then-confirm: the model proposes, the rules appear in the list
+             above only by an explicit click. Hidden when AI is off — the same
+             capability detection as the other AI buttons. -->
+        {#if settings.ai_provider !== "none"}
+          <button onclick={suggestAppRules} disabled={ruleSuggestBusy}>
+            {ruleSuggestBusy ? t("Определяю…") : t("Определить через ИИ")}
+          </button>
+        {/if}
+      </div>
       {#if settings.ai_provider !== "none"}
-        <button class="btn-sm" style="margin-top:6px;" onclick={suggestAppRules} disabled={ruleSuggestBusy}>
-          {ruleSuggestBusy ? t("Определяю…") : t("Определить категории через ИИ")}
-        </button>
         {#if ruleSuggestError}
-          <span class="alert" style="margin-top:6px;">{tErr(ruleSuggestError)}</span>
+          <div class="alert">{tErr(ruleSuggestError)}</div>
         {/if}
         {#if ruleSuggestEmpty}
           <p class="hint">{t("Все приложения из статистики уже покрыты правилами.")}</p>
@@ -1491,13 +1517,13 @@
               <!-- Stays a checkbox rather than becoming a Switch: this ticks a row
                    in a list ("Добавить отмеченные"), which is a selection, not an
                    on/off setting. -->
-              <label class="rule-row suggestion-row">
+              <label class="suggestion-row">
                 <input type="checkbox" bind:checked={sug.take} />
-                <code style="flex:1;">{sug.pattern}</code>
+                <code>{sug.pattern}</code>
                 <span class="muted">{RULE_CATEGORIES.find(c => c.value === sug.category)?.label ?? sug.category}</span>
               </label>
             {/each}
-            <button class="btn-sm" onclick={acceptRuleSuggestions}
+            <button onclick={acceptRuleSuggestions}
               disabled={!ruleSuggestions.some(r => r.take)}>
               {t("Добавить отмеченные")}
             </button>
@@ -1505,32 +1531,34 @@
         {/if}
       {/if}
 
-      <div class="sub-label" style="margin-top:12px;">{t("Лимиты времени на категории (мин/день)")}</div>
+      <h4 class="group-title">{t("Лимиты в день")}</h4>
+      <p class="hint lead">{t("Пусто или 0: без лимита. При превышении приходит одно уведомление в день")}</p>
       {#each RULE_CATEGORIES as c}
-        <div class="rule-row limit-row">
-          <span class="muted" style="flex:1;">{c.label}</span>
-          <input
-            type="number" min="0" style="width:90px;"
-            placeholder={t("без лимита")}
-            value={appLimits[c.value] || ""}
-            oninput={(e) => {
-              const n = parseInt((e.currentTarget as HTMLInputElement).value, 10);
-              appLimits = { ...appLimits, [c.value]: Number.isFinite(n) ? n : 0 };
-            }}
-          />
-        </div>
+        <label class="row limit-row">
+          {@render text(c.label)}
+          <span class="ctl">
+            <input
+              class="num" type="number" min="0"
+              value={appLimits[c.value] || ""}
+              oninput={(e) => {
+                const n = parseInt((e.currentTarget as HTMLInputElement).value, 10);
+                appLimits = { ...appLimits, [c.value]: Number.isFinite(n) ? n : 0 };
+              }}
+            />
+            <span class="unit">{t("мин")}</span>
+          </span>
+        </label>
       {/each}
- <p class="hint">{t("0 или пусто — без лимита. При превышении — уведомление раз в день (пока лимит остаётся превышенным). Применяется после «Сохранить».")}</p>
     {/if}
   </section>
 
-  <section class="card panel" class:hidden-by-search={sectionMatches[4] === false} class:hidden-by-tab={SECTION_TAB[4] !== activeTab} bind:this={sectionEls[4]}>
+  <section class="panel" class:hidden-by-search={sectionMatches[4] === false} class:hidden-by-tab={SECTION_TAB[4] !== activeTab} bind:this={sectionEls[4]}>
     <h3 class="section-title">{t("Категории задач")}</h3>
     {#each categoryStore.categories as c (c.id)}
       <div class="rule-row">
         <input
           type="color"
-          class="cat-color"
+          class="color-input cat-color"
           value={c.color}
           title={t("Цвет категории")}
           onchange={(e) => categoryStore.update(c.id, { color: e.currentTarget.value })}
@@ -1544,6 +1572,7 @@
           ones get a uuid).
         -->
         <input
+          class="name"
           value={categoryStore.name(c.id)}
           disabled={SEEDED_CATEGORY_IDS.has(c.id)}
           title={SEEDED_CATEGORY_IDS.has(c.id) ? t("Встроенная категория — название нельзя менять") : ""}
@@ -1554,277 +1583,294 @@
           }}
         />
         {#if c.id !== "Other"}
-          <button class="btn-icon btn-danger" title={t("Удалить (задачи перейдут в «Другое»)")}
-            onclick={() => categoryStore.remove(c.id)}>✕</button>
+          <button class="btn-icon" title={t("Удалить (задачи перейдут в «Другое»)")} aria-label={t("Удалить (задачи перейдут в «Другое»)")}
+            onclick={() => categoryStore.remove(c.id)}><Icon name="trash" /></button>
         {:else}
-          <span class="hint" style="margin:0;">{t("фолбэк")}</span>
+          <span class="hint">{t("запасная")}</span>
         {/if}
       </div>
     {/each}
     <div class="rule-row">
-      <input type="color" class="cat-color" bind:value={newCatColor} title={t("Цвет новой категории")} />
+      <input type="color" class="color-input cat-color" bind:value={newCatColor} title={t("Цвет новой категории")} />
       <input bind:value={newCatName} placeholder={t("Новая категория")}
         onkeydown={(e) => { if (e.key === "Enter") addCategory(); }} />
-      <button class="btn-sm" onclick={addCategory} disabled={!newCatName.trim()}>{t("Добавить")}</button>
+      <button onclick={addCategory} disabled={!newCatName.trim()}>{t("Добавить")}</button>
     </div>
     {#if categoryStore.error}
-      <p class="hint" style="color:var(--danger, #d33);">{tErr(categoryStore.error)}</p>
+      <p class="hint hint-warn">{tErr(categoryStore.error)}</p>
     {/if}
-    <p class="hint">{t("Изменения сохраняются сразу. При удалении категории её задачи переходят в «Другое».")}</p>
+    <p class="hint">{t("Задачи удалённой категории переходят в «Другое»")}</p>
   </section>
 
-  <section class="card panel" class:hidden-by-search={sectionMatches[5] === false} class:hidden-by-tab={SECTION_TAB[5] !== activeTab} bind:this={sectionEls[5]}>
-    <h3 class="section-title">{t("Уведомления")}</h3>
-    <div class="pair">
-      <label class="field">
-        <span class="label">{t("Первое предупреждение (часов до дедлайна)")}</span>
-        <input type="number" min="1" bind:value={settings.deadline_warn_hours} />
-      </label>
-      <label class="field">
-        <span class="label">{t("Второе предупреждение (минут до дедлайна)")}</span>
-        <input type="number" min="1" max="1440" bind:value={settings.deadline_warn_minutes} />
-      </label>
-      <label class="field">
-        <span class="label">{t("Возврат после простоя (мин, мин. 1)")}</span>
-        <input type="number" min="1" bind:value={settings.idle_notify_min_mins} />
-      </label>
-      <label class="field">
-        <span class="label">{t("Перерыв после N минут работы (0 — выкл)")}</span>
-        <input type="number" min="0" bind:value={settings.nudge_after_mins} />
-      </label>
-    </div>
-    <label class="check" style="margin-top:10px;">
-      <Switch bind:checked={settings.context_notifications} />{t("Контекстные уведомления (накопились просрочки, возврат к задаче «в работе»)")}</label>
+  <section class="panel" class:hidden-by-search={sectionMatches[5] === false} class:hidden-by-tab={SECTION_TAB[5] !== activeTab} bind:this={sectionEls[5]}>
+    <!-- The tab already says it; the groups below are what the eye needs. -->
+    <h3 class="section-title sr-only">{t("Уведомления")}</h3>
+    <h4 class="group-title">{t("Дедлайны")}</h4>
+    <label class="row">
+      {@render text(t("Первое предупреждение"), t("До дедлайна"))}
+      <span class="ctl">
+        <input class="num" type="number" min="1" bind:value={settings.deadline_warn_hours} />
+        <span class="unit">{t("ч")}</span>
+      </span>
+    </label>
+    <label class="row">
+      {@render text(t("Второе предупреждение"), t("До дедлайна"))}
+      <span class="ctl">
+        <input class="num" type="number" min="1" max="1440" bind:value={settings.deadline_warn_minutes} />
+        <span class="unit">{t("мин")}</span>
+      </span>
+    </label>
+
+    <h4 class="group-title">{t("Работа и отдых")}</h4>
+    <label class="row">
+      {@render text(t("Возврат после простоя"), t("Если вас не было не меньше этого времени"))}
+      <span class="ctl">
+        <input class="num" type="number" min="1" bind:value={settings.idle_notify_min_mins} />
+        <span class="unit">{t("мин")}</span>
+      </span>
+    </label>
+    <label class="row">
+      {@render text(t("Перерыв после работы"), t("0 выключает напоминание"))}
+      <span class="ctl">
+        <input class="num" type="number" min="0" bind:value={settings.nudge_after_mins} />
+        <span class="unit">{t("мин")}</span>
+      </span>
+    </label>
+    <label class="row">
+      {@render text(t("Утренняя сводка"), t("Пустое поле выключает"))}
+      <span class="ctl"><input class="mono" type="time" bind:value={settings.morning_digest_time} /></span>
+    </label>
+    <label class="row">
+      {@render text(t("Контекстные уведомления"), t("Накопились просрочки, возврат к начатой задаче"))}
+      <Switch bind:checked={settings.context_notifications} ariaLabel={t("Контекстные уведомления")} />
+    </label>
+    <!-- Off by default: this is the only notification that judges what the user
+         is doing right now, so it has to be asked for. It needs app rules to
+         mean anything — an app with no rule classifies as "Other" and is never
+         treated as a mismatch. -->
+    <label class="row">
+      {@render text(t("Напоминать, если отвлеклись"), t("Задача ждёт, а вы в приложении другой категории"))}
+      <Switch bind:checked={settings.offtrack_notifications} ariaLabel={t("Напоминать, если отвлеклись")} />
+    </label>
+    <label class="row">
+      {@render text(t("Фокус-режим"), t("Тишина во время помидора и активных блоков"))}
+      <Switch bind:checked={settings.focus_mode_auto} ariaLabel={t("Фокус-режим")} />
+    </label>
 
     <!-- A name, never a file: every backend takes one (Windows accepts exactly
          five, macOS a system name, Linux a themed name), so a bundled sound
          could not be played through the notification API anywhere. Our own key
          is stored and translated per platform — see notifier/sound.rs. -->
-    <label class="field">
-      <span>{t("Звук уведомлений")}</span>
-      <Select
-        value={settings.notify_sound}
-        ariaLabel={t("Звук уведомлений")}
-        onChange={(v) => (settings!.notify_sound = v)}
-        options={[
-          { value: "", label: t("Системный") },
-          { value: "bell", label: t("Колокольчик") },
-          { value: "alarm", label: t("Будильник") },
-          { value: "message", label: t("Сообщение") },
-          { value: "silent", label: t("Без звука") },
-        ]}
-      />
+    <h4 class="group-title">{t("Звук")}</h4>
+    <div class="row">
+      {@render text(t("Звук уведомлений"), settings.notify_sound === "silent"
+        ? t("«Без звука» действует только на уведомления с кнопками (Linux): остальные показывает системный плагин, а он не умеет глушить звук.")
+        : "")}
+      <span class="ctl">
+        <button onclick={() => api.previewNotifySound(settings!.notify_sound)}>{t("Прослушать")}</button>
+        <span class="select">
+          <Select
+            value={settings.notify_sound}
+            ariaLabel={t("Звук уведомлений")}
+            onChange={(v) => (settings!.notify_sound = v)}
+            options={[
+              { value: "", label: t("Системный") },
+              { value: "bell", label: t("Колокольчик") },
+              { value: "alarm", label: t("Будильник") },
+              { value: "message", label: t("Сообщение") },
+              { value: "silent", label: t("Без звука") },
+            ]}
+          />
+        </span>
+      </span>
+    </div>
+    <p class="hint">{t("Все уведомления сразу ставятся на паузу в меню трея")}</p>
+  </section>
+
+  <section class="panel" class:hidden-by-search={sectionMatches[6] === false} class:hidden-by-tab={SECTION_TAB[6] !== activeTab} bind:this={sectionEls[6]}>
+    <h3 class="section-title">{t("Авто-бэкап")}</h3>
+    <div class="row">
+      <span class="row-text">
+        <span class="row-title">{t("Папка для бэкапов")}</span>
+        {#if settings.auto_backup_dir}<span class="hint path" title={settings.auto_backup_dir}>{settings.auto_backup_dir}</span>{/if}
+      </span>
+      <span class="ctl">
+        {#if settings.auto_backup_dir}
+          <button class="btn-ghost" onclick={() => settings!.auto_backup_dir = ""}>{t("Выключить")}</button>
+        {/if}
+        <button onclick={pickBackupDir}>{t("Обзор…")}</button>
+      </span>
+    </div>
+    <label class="row">
+      {@render text(t("Хранить копий"))}
+      <span class="ctl"><input class="num" type="number" min="1" bind:value={settings.auto_backup_keep} /></span>
     </label>
-    <div class="field">
-      <button class="btn-sm" onclick={() => api.previewNotifySound(settings!.notify_sound)}>
-        {t("Прослушать")}
+    <div class="row">
+      <span class="row-text">
+        <span class="row-title">{t("Последняя копия")}</span>
+        {#if backupLevel === "error"}
+          <span class="hint hint-warn">{t("Последний авто-бэкап не удался: {e}", { e: tErr(backupErrorMsg) })}</span>
+        {:else if backupLevel === "off"}
+          <span class="hint hint-warn">{t("Авто-бэкап выключен: папка не выбрана.")}</span>
+        {:else if backupLevel === "pending"}
+          <span class="hint">{t("Папка выбрана, первая копия появится в течение суток.")}</span>
+        {:else if backupLevel === "stale"}
+          <span class="hint hint-warn">{t("Последняя копия старше двух суток: {d}", { d: fmtBackupDate(settings.last_auto_backup) })}</span>
+        {:else}
+          <span class="hint">{t("Последний бэкап: {d}", { d: fmtBackupDate(settings.last_auto_backup) })}</span>
+        {/if}
+        {#if backupNowMsg}<span class="hint">{backupNowMsg}</span>{/if}
+      </span>
+      <button onclick={doBackupNow} disabled={backupNowBusy || !settings.auto_backup_dir.trim()}>
+        {backupNowBusy ? "…" : t("Сделать сейчас")}
       </button>
     </div>
-    {#if settings.notify_sound === "silent"}
-      <p class="hint">
-        {t("«Без звука» действует только на уведомления с кнопками (Linux): остальные показывает системный плагин, а он не умеет глушить звук.")}
-      </p>
-    {/if}
-
-    <!-- Off by default: this is the only notification that judges what the user
-         is doing right now, so it has to be asked for. It needs app rules to
-         mean anything — an app with no rule classifies as "Other" and is never
-         treated as a mismatch. -->
-    <label class="check">
-      <Switch bind:checked={settings.offtrack_notifications} />{t("Напоминать, когда задача ждёт, а вы в приложении другой категории")}</label>
-    <label class="check" style="margin-top:6px;">
-      <Switch bind:checked={settings.focus_mode_auto} />{t("Фокус-режим: авто-пауза уведомлений на время помодоро-работы и активных тайм-блоков")}</label>
-    <label class="field" style="margin-top:8px;">
-      <span class="label">{t("Утренняя сводка (HH:MM, пусто = выкл)")}</span>
-      <input type="time" bind:value={settings.morning_digest_time} />
-    </label>
-    <p class="hint">{t("Пауза всех уведомлений — в меню трея: «Пауза уведомлений» (30 мин / 1 ч / 2 ч / бессрочно).")}</p>
   </section>
 
-  <section class="card panel" class:hidden-by-search={sectionMatches[6] === false} class:hidden-by-tab={SECTION_TAB[6] !== activeTab} bind:this={sectionEls[6]}>
-    <h3 class="section-title">{t("Авто-бэкап")}</h3>
-    <div class="stack">
-      <label class="field">
-        <span class="label">{t("Папка для бэкапов (пусто = выкл)")}</span>
-        <div class="input-row">
-          <input type="text" bind:value={settings.auto_backup_dir} placeholder={t("Выберите папку...")} readonly style="flex:1;" />
-          <button class="btn-sm" onclick={pickBackupDir}>{t("Обзор…")}</button>
-        </div>
-      </label>
-      <label class="field">
-        <span class="label">{t("Хранить копий")}</span>
-        <input type="number" min="1" bind:value={settings.auto_backup_keep} />
-      </label>
-      {#if backupLevel === "error"}
-        <p class="hint hint-warn">
-          {t("Последний авто-бэкап не удался: {e}", { e: tErr(backupErrorMsg) })}
-        </p>
-      {:else if backupLevel === "off"}
-        <p class="hint hint-warn">{t("Авто-бэкап выключен: папка не выбрана.")}</p>
-      {:else if backupLevel === "pending"}
-        <p class="hint">{t("Папка выбрана, первая копия появится в течение суток.")}</p>
-      {:else if backupLevel === "stale"}
-        <p class="hint hint-warn">
-          {t("Последняя копия старше двух суток: {d}", { d: fmtBackupDate(settings.last_auto_backup) })}
-        </p>
-      {:else}
-        <p class="hint">{t("Последний бэкап: {d}", { d: fmtBackupDate(settings.last_auto_backup) })}</p>
-      {/if}
-      <div class="preset-row">
-        <button class="btn-sm" onclick={doBackupNow} disabled={backupNowBusy || !settings.auto_backup_dir.trim()}>
-          {backupNowBusy ? "…" : t("Сделать сейчас")}
-        </button>
-        {#if backupNowMsg}
-          <span class="muted" style="font-size:12px;">{backupNowMsg}</span>
-        {/if}
-      </div>
-    </div>
-  </section>
-
-  <section class="card panel" class:hidden-by-search={sectionMatches[7] === false} class:hidden-by-tab={SECTION_TAB[7] !== activeTab} bind:this={sectionEls[7]}>
+  <section class="panel" class:hidden-by-search={sectionMatches[7] === false} class:hidden-by-tab={SECTION_TAB[7] !== activeTab} bind:this={sectionEls[7]}>
     <h3 class="section-title">{t("Данные")}</h3>
-    <div class="preset-row">
-      <button class="btn-sm" onclick={exportData}>{t("Экспорт (ZIP)")}</button>
-      <button class="btn-sm" onclick={importData}>{t("Импорт (ZIP)")}</button>
-      <button class="btn-sm" onclick={resetOnboarding} title={t("Сбросит флаг onboarding_complete и покажет онбординг заново")}>{t("Сбросить онбординг")}</button>
-      {#if backupMsg}
-        <span class="muted" style="font-size:12px;">{backupMsg}</span>
-      {/if}
-    </div>
     <!-- The import ends the process (app.restart), so no "done" message can ever
          be shown after it — saying so up front is the only honest option. -->
-    <p class="hint">{t("При импорте приложение закроется — откройте его заново, данные будут заменены.")}</p>
-    <div class="preset-row" style="margin-top:8px;">
-      <button class="btn-sm" onclick={exportNotesMd}>{t("Экспорт заметок (.md)")}</button>
-      <button class="btn-sm" onclick={importNotesMd}>{t("Импорт заметок из папки")}</button>
-      {#if notesMdMsg}
-        <span class="muted" style="font-size:12px;">{notesMdMsg}</span>
-      {/if}
+    <div class="row">
+      {@render text(t("Все данные"), backupMsg ?? t("При импорте приложение закроется, откройте его заново. Текущие данные будут заменены"))}
+      <span class="ctl">
+        <button onclick={exportData}>{t("Экспорт (ZIP)")}</button>
+        <button onclick={importData}>{t("Импорт (ZIP)")}</button>
+      </span>
     </div>
-    <p class="hint">{t("Экспорт .md — для переноса в Obsidian, а не резервная копия: теги, связи, закрепление и даты не сохраняются. Полная копия — «Экспорт (ZIP)».")}</p>
-    <label class="field" style="margin-top:12px;max-width:280px;">
-      <span class="label">{t("Авто-очистка истории (мес., 0 — выкл)")}</span>
-      <input type="number" min="0" bind:value={settings.history_cleanup_months} />
+    <div class="row">
+      {@render text(t("Заметки в Markdown"), notesMdMsg || t("Для переноса в Obsidian. Это не резервная копия: теги, связи, закрепление и даты не сохраняются"))}
+      <span class="ctl">
+        <button onclick={exportNotesMd}>{t("Экспорт (.md)")}</button>
+        <button onclick={importNotesMd}>{t("Импорт из папки")}</button>
+      </span>
+    </div>
+    <label class="row">
+      {@render text(t("Очистка истории"), t("Выполненные задачи старше срока уходят в Корзину, статистика не меняется. 0 выключает"))}
+      <span class="ctl">
+        <input class="num" type="number" min="0" bind:value={settings.history_cleanup_months} />
+        <span class="unit">{t("мес")}</span>
+      </span>
     </label>
- <p class="hint">{t("Выполненные задачи старше указанного срока автоматически переносятся в Корзину (не удаляются насовсем — статистика дашборда не страдает, т.к. дата выполнения не стирается). Проверяется раз в сутки.")}</p>
+    <div class="row">
+      {@render text(t("Первая настройка"), t("Показать её ещё раз"))}
+      <button onclick={resetOnboarding}>{t("Запустить")}</button>
+    </div>
   </section>
 
-  <section class="card panel" class:hidden-by-search={sectionMatches[8] === false} class:hidden-by-tab={SECTION_TAB[8] !== activeTab} bind:this={sectionEls[8]}>
-    <h3 class="section-title">{t("Хоткеи")}</h3>
+  <section class="panel" class:hidden-by-search={sectionMatches[8] === false} class:hidden-by-tab={SECTION_TAB[8] !== activeTab} bind:this={sectionEls[8]}>
+    <h3 class="section-title sr-only">{t("Хоткеи")}</h3>
 
     <!-- The global ones form a separate group above the local ones. The order is
          not cosmetic: they intercept keys before anything else, so a conflict
          with them explains why a local hotkey "stopped working". -->
-    <h4 class="keybind-group">{t("Глобальные — работают, даже когда окно закрыто")}</h4>
-    <div class="keybind-list">
-      {#each globalActions as action (action.id)}
-        <div class="keybind-row">
-          <span class="keybind-label">{t(action.label)}</span>
-          {#if recordingGlobalId === action.id}
-            <!-- svelte-ignore a11y_autofocus -->
-            <input
-              class="keybind-combo recording"
-              type="text"
-              readonly
-              value={t("Нажмите комбинацию… (Esc — отмена)")}
-              onkeydown={onGlobalCapture}
-              autofocus
-            />
-          {:else}
-            <button type="button" class="keybind-combo" onclick={() => startRecordingGlobal(action.id)}>
-              {formatCombo(globalComboFor(action.id))}
-            </button>
+    <h4 class="group-title keybind-group">{t("Глобальные, работают и при закрытом окне")}</h4>
+    {#each globalActions as action (action.id)}
+      <div class="row keybind-row">
+        <span class="row-text">
+          <span class="row-title">{t(action.label)}</span>
+          {#if globalError?.actionId === action.id}
+            <span class="hint hint-warn">{globalError.text}</span>
           {/if}
-          {#if globalBinds[action.id] && globalBinds[action.id] !== action.default_combo}
-            <button type="button" class="btn-icon" title={t("Сбросить к дефолту")} onclick={() => resetGlobalKeybind(action.id)}>↺</button>
-          {/if}
-        </div>
-        {#if globalError?.actionId === action.id}
-          <p class="hint" style="color:var(--danger, #d33);margin:0 0 4px 0;">
-            {globalError.text}
-          </p>
+        </span>
+        {#if globalBinds[action.id] && globalBinds[action.id] !== action.default_combo}
+          <button type="button" class="btn-icon" title={t("Сбросить к дефолту")} aria-label={t("Сбросить к дефолту")} onclick={() => resetGlobalKeybind(action.id)}><Icon name="undo" /></button>
         {/if}
-      {/each}
-    </div>
+        {#if recordingGlobalId === action.id}
+          <!-- svelte-ignore a11y_autofocus -->
+          <input
+            class="keybind-combo recording"
+            type="text"
+            readonly
+            value={t("Нажмите комбинацию… (Esc — отмена)")}
+            onkeydown={onGlobalCapture}
+            autofocus
+          />
+        {:else}
+          <button type="button" class="keybind-combo" onclick={() => startRecordingGlobal(action.id)}>
+            {formatCombo(globalComboFor(action.id))}
+          </button>
+        {/if}
+      </div>
+    {/each}
     {#if globalFailed.length > 0}
       <!-- Not an input error but a fact about the environment: someone else already
            holds the combination. Staying silent is not an option — the hotkey
            simply will not fire, and that looks like a broken application. -->
-      <p class="hint" style="color:var(--danger, #d33);">
+      <p class="hint hint-warn">
         {t("Система не отдала эти комбинации (заняты другим приложением):")}
         {globalFailed.map(formatCombo).join(", ")}. {t("Выберите другие.")}
       </p>
     {/if}
- <p class="hint">{t("На Wayland (Hyprland, Sway) глобальные хоткеи перехватывает композитор — там их задают в его конфиге, биндом на запуск приложения с")}<code>--quick-task</code>, <code>--quick-note</code>,
-      <code>--quick-clip</code>{t("или")}<code>--quick-pinned</code>.
-    </p>
 
-    <!-- Docking sits right after the Wayland note on purpose: it is the same
-         subject (what the compositor does and does not allow) and the same
-         limitation. Wayland gives a client no say in its own position, so the
-         select says so instead of silently doing nothing. -->
-    <label class="field">
-      <span>{t("Прижимать окно быстрого ввода к краю экрана")}</span>
-      <Select
-        value={settings.quick_dock_edge}
-        ariaLabel={t("Прижимать окно быстрого ввода к краю экрана")}
-        onChange={(v) => (settings!.quick_dock_edge = v)}
-        options={[
-          { value: "", label: t("По центру") },
-          { value: "left", label: t("К левому краю") },
-          { value: "right", label: t("К правому краю") },
-        ]}
-      />
+    <!-- Docking has the same limitation as the shortcuts below it: Wayland gives a
+         client no say in its own position, so the row says so instead of silently
+         doing nothing. -->
+    <label class="row">
+      {@render text(t("Окно быстрого ввода"), t("На Wayland не работает: место окна выбирает композитор"))}
+      <span class="ctl select">
+        <Select
+          value={settings.quick_dock_edge}
+          ariaLabel={t("Окно быстрого ввода")}
+          onChange={(v) => (settings!.quick_dock_edge = v)}
+          options={[
+            { value: "", label: t("По центру") },
+            { value: "left", label: t("К левому краю") },
+            { value: "right", label: t("К правому краю") },
+          ]}
+        />
+      </span>
     </label>
-    <p class="hint">
-      {t("На Wayland не работает: композитор сам решает, где разместить окно, и приложение не может его подвинуть.")}
+    <p class="hint">{t("На Wayland (Hyprland, Sway) глобальные хоткеи задаются в конфиге композитора: биндом на запуск приложения с")}
+      <code>--quick-task</code>, <code>--quick-note</code>, <code>--quick-clip</code> {t("или")} <code>--quick-pinned</code>
     </p>
 
-    <h4 class="keybind-group">{t("В приложении")}</h4>
-    <div class="keybind-list">
-      {#each KEYBIND_ACTIONS as action (action.id)}
-        <div class="keybind-row">
-          <span class="keybind-label">{t(action.label)}</span>
-          {#if recordingActionId === action.id}
-            <!-- svelte-ignore a11y_autofocus -->
-            <input
-              class="keybind-combo recording"
-              type="text"
-              readonly
-              value={t("Нажмите комбинацию… (Esc — отмена)")}
-              onkeydown={onKeybindCapture}
-              autofocus
-            />
-          {:else}
-            <button type="button" class="keybind-combo" onclick={() => startRecording(action.id)}>
-              {formatCombo(comboFor(keybinds, action.id))}
-            </button>
+    <h4 class="group-title keybind-group">{t("В приложении")}</h4>
+    {#each KEYBIND_ACTIONS as action (action.id)}
+      <div class="row keybind-row">
+        <span class="row-text">
+          <span class="row-title">{t(action.label)}</span>
+          {#if keybindConflict?.actionId === action.id}
+            <span class="hint hint-warn">
+              {t("Конфликт: уже занято действием «{label}» — выберите другую комбинацию.", { label: keybindConflict.withLabel })}
+            </span>
           {/if}
-          {#if keybinds[action.id] && keybinds[action.id] !== action.defaultCombo}
-            <button type="button" class="btn-icon" title={t("Сбросить к дефолту")} onclick={() => resetKeybind(action.id)}>↺</button>
-          {/if}
-        </div>
-        {#if keybindConflict?.actionId === action.id}
-          <p class="hint" style="color:var(--danger, #d33);margin:0 0 4px 0;">
-            {t("Конфликт: уже занято действием «{label}» — выберите другую комбинацию.", { label: keybindConflict.withLabel })}
-          </p>
+        </span>
+        {#if keybinds[action.id] && keybinds[action.id] !== action.defaultCombo}
+          <button type="button" class="btn-icon" title={t("Сбросить к дефолту")} aria-label={t("Сбросить к дефолту")} onclick={() => resetKeybind(action.id)}><Icon name="undo" /></button>
         {/if}
-      {/each}
-    </div>
+        {#if recordingActionId === action.id}
+          <!-- svelte-ignore a11y_autofocus -->
+          <input
+            class="keybind-combo recording"
+            type="text"
+            readonly
+            value={t("Нажмите комбинацию… (Esc — отмена)")}
+            onkeydown={onKeybindCapture}
+            autofocus
+          />
+        {:else}
+          <button type="button" class="keybind-combo" onclick={() => startRecording(action.id)}>
+            {formatCombo(comboFor(keybinds, action.id))}
+          </button>
+        {/if}
+      </div>
+    {/each}
   </section>
 
-  <section class="card panel" class:hidden-by-search={sectionMatches[9] === false} class:hidden-by-tab={SECTION_TAB[9] !== activeTab} bind:this={sectionEls[9]}>
+  <section class="panel" class:hidden-by-search={sectionMatches[9] === false} class:hidden-by-tab={SECTION_TAB[9] !== activeTab} bind:this={sectionEls[9]}>
     <h3 class="section-title">{t("Статусы задач")}</h3>
     {#each statusStore.statuses as s (s.id)}
       <div class="rule-row">
         <input
           type="color"
-          class="cat-color"
+          class="color-input cat-color"
           value={s.color}
           title={t("Цвет статуса")}
           onchange={(e) => statusStore.update(s.id, { color: e.currentTarget.value })}
         />
         <input
+          class="name"
           value={statusStore.name(s.id)}
           disabled={s.is_reserved}
           title={s.is_reserved ? t("Встроенный статус — название нельзя менять") : ""}
@@ -1835,37 +1881,36 @@
           }}
         />
         {#if !s.is_reserved}
-          <button class="btn-icon btn-danger" title={t("Удалить (задачи перейдут в «Todo»)")}
-            onclick={() => statusStore.remove(s.id)}>✕</button>
+          <button class="btn-icon" title={t("Удалить (задачи перейдут в «Todo»)")} aria-label={t("Удалить (задачи перейдут в «Todo»)")}
+            onclick={() => statusStore.remove(s.id)}><Icon name="trash" /></button>
         {:else}
-          <span class="hint" style="margin:0;">{t("встроенный")}</span>
+          <span class="hint">{t("встроенный")}</span>
         {/if}
       </div>
     {/each}
     <div class="rule-row">
-      <input type="color" class="cat-color" bind:value={newStatusColor} title={t("Цвет нового статуса")} />
-      <input bind:value={newStatusName} placeholder={t("Новый статус (для канбана)")}
+      <input type="color" class="color-input cat-color" bind:value={newStatusColor} title={t("Цвет нового статуса")} />
+      <input bind:value={newStatusName} placeholder={t("Новый статус для доски")}
         onkeydown={(e) => { if (e.key === "Enter") addStatus(); }} />
-      <button class="btn-sm" onclick={addStatus} disabled={!newStatusName.trim()}>{t("Добавить")}</button>
+      <button onclick={addStatus} disabled={!newStatusName.trim()}>{t("Добавить")}</button>
     </div>
     {#if statusStore.error}
-      <p class="hint" style="color:var(--danger, #d33);">{tErr(statusStore.error)}</p>
+      <p class="hint hint-warn">{tErr(statusStore.error)}</p>
     {/if}
- <p class="hint">{t("Изменения сохраняются сразу. Todo/В работе/Готово/Архив — встроенные (с ними связаны трекинг времени и завершение задач), их можно только перекрасить. Свои статусы удобны как промежуточные колонки канбан-доски; при удалении такого статуса задачи переходят в «Todo».")}</p>
+    <p class="hint">{t("Встроенные можно только перекрасить: с ними связаны трекинг и завершение задач. Свои становятся колонками доски, а при удалении их задачи переходят в «Todo»")}</p>
   </section>
 
   <!-- Help: the content lives as data in lib/help.ts, this file only renders it.
        <details> instead of a custom accordion: collapsed text stays in the DOM,
        so the existing settings search (which reads el.textContent) finds it with
        no extra work — matching topics simply expand. -->
-  <section class="card panel" class:hidden-by-search={sectionMatches[10] === false} class:hidden-by-tab={SECTION_TAB[10] !== activeTab} bind:this={sectionEls[10]}>
-    <h3 class="section-title">{t("Справка")}</h3>
- <p class="hint" style="margin-top:0;">{t("Что умеет приложение. Раскройте тему, чтобы прочитать; поиск по настройкам ищет и здесь.")}</p>
+  <section class="panel" class:hidden-by-search={sectionMatches[10] === false} class:hidden-by-tab={SECTION_TAB[10] !== activeTab} bind:this={sectionEls[10]}>
+    <h3 class="section-title sr-only">{t("Справка")}</h3>
     {#each HELP_TOPICS as topic (topic.id)}
       <details class="help-topic" open={helpSearchOpen}>
         <!-- Translated at render time rather than in help.ts: the help is pure data
              with no runes, and keeping it in one dictionary is simpler. -->
-        <summary>{t(topic.title)}</summary>
+        <summary>{t(topic.title)}<span class="caret"><Icon name="chevron" /></span></summary>
         <dl class="help-list">
           {#each topic.items as item (item.term)}
             <dt>{t(item.term)}</dt>
@@ -1874,80 +1919,190 @@
         </dl>
       </details>
     {/each}
+    <p class="hint">{t("Поиск по настройкам ищет и здесь")}</p>
   </section>
 
   <!-- Voice input. A separate section rather than a block inside the AI one because
        it does not depend on ai_provider at all: recognition always runs locally, so
        the model is needed even when the chat model is a cloud one. -->
-  <section class="card panel" class:hidden-by-search={sectionMatches[11] === false} class:hidden-by-tab={SECTION_TAB[11] !== activeTab} bind:this={sectionEls[11]}>
+  <section class="panel" class:hidden-by-search={sectionMatches[11] === false} class:hidden-by-tab={SECTION_TAB[11] !== activeTab} bind:this={sectionEls[11]}>
     <h3 class="section-title">{t("Голосовой ввод")}</h3>
-    <p class="hint" style="margin-top:0;">{t("Распознавание речи работает полностью на этом компьютере: запись никуда не отправляется. Нужна отдельная модель — её можно скачать здесь.")}</p>
-    <p class="muted" style="font-size:12px;margin:0 0 10px 0;">{t("Модель распознавания хранится в")}<code>{whisperPath ?? "…"}</code>
-    </p>
+    <p class="hint lead">{t("Речь распознаётся на этом компьютере, запись никуда не отправляется. Модель распознавания:")} <code>{whisperPath ?? "…"}</code></p>
     <ModelDownloader kind="whisper" />
   </section>
 
   <!-- No "Save": the form writes itself. What is left is the receipt — without
        it an autosaving screen gives no sign that anything was stored. -->
   <p class="autosave-note" aria-live="polite">
-    {#if saving}{t("Сохранение...")}{:else if saved}{t("Сохранено ✓")}{:else}{t("Изменения сохраняются сами")}{/if}
+    {#if saving}{t("Сохранение...")}{:else if saved}{t("Сохранено")}{:else}{t("Изменения сохраняются сами")}{/if}
   </p>
 </div>
 
 <style>
   /* A ceiling plus centring, not a ceiling alone: without `margin: 0 auto` the
      form clung to the left edge and the empty half of a wide window read as a
-     cut-off screen rather than as margins. 900 keeps a settings line short
-     enough that its label stays next to its field. */
+     cut-off screen rather than as margins. 800 keeps a control close enough to the
+     label on the other end of its row. */
   .settings {
-    max-width: 900px;
+    max-width: 800px;
     margin: 0 auto;
     padding-bottom: 24px;
   }
 
-  .settings-search {
-    width: 100%;
-    margin-bottom: 14px;
+  .settings-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    margin-bottom: 16px;
   }
 
-  .hidden-by-search, .hidden-by-tab {
-    display: none;
+  .page-title { font-size: 24px; }
+
+  .search-box { position: relative; }
+
+  .search-icon {
+    position: absolute;
+    left: 10px;
+    top: 50%;
+    display: grid;
+    transform: translateY(-50%);
+    color: var(--text-secondary);
+    pointer-events: none;
+  }
+
+  .settings-search {
+    width: 240px;
+    padding-left: 32px;
   }
 
   /* The look comes from the shared .seg; only the layout remains here. There
      are seven tabs and in a narrow window they do not fit on one line, so
-     wrapping is mandatory — and with it align-self: flex-start, or the first
-     row's segments would stretch to the height of the second. */
+     wrapping is mandatory. */
   .settings-tabs {
-    margin-bottom: 14px;
     flex-wrap: wrap;
-    align-self: flex-start;
     max-width: 100%;
+    margin-bottom: 24px;
   }
 
-  /* The transparent top border that used to sit here compensated for .seg's
-     single shared frame on a wrapped row. .seg--underline has no frame — only a
-     bottom line — so the compensation would now add a stray gap above the
-     second row of tabs. */
-  .settings-tab {
-    cursor: pointer;
+  .settings-tab { cursor: pointer; }
+
+  .panel { margin-bottom: 40px; }
+
+  .hidden-by-search, .hidden-by-tab { display: none; }
+
+  .section-title,
+  .group-title {
+    margin: 0 0 12px;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--text-primary);
   }
 
-  .panel {
-    padding: 14px 16px;
-    margin-bottom: 12px;
+  .group-title { margin-top: 32px; }
+  .sr-only + .group-title { margin-top: 0; }
+
+  /* Named for the screen reader and for the settings search, which reads the text
+     of the section; on screen the tab above already says the same word. */
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
-  .stack {
+  /* ===== Rows ===== */
+  .row,
+  .rule-row {
+    display: flex;
+    align-items: center;
+    border-top: 1px solid var(--border);
+  }
+
+  .row {
+    gap: 8px 24px;
+    min-height: 52px;
+    padding: 8px 0;
+  }
+
+  .row-text {
+    flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 2px;
   }
 
-  .pair {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px 14px;
+  .row-title { font-size: 13px; }
+
+  .hint {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+  }
+
+  p.hint { padding-top: 12px; }
+
+  /* Explains the group under a heading, before its first row. */
+  p.hint.lead {
+    margin-top: -4px;
+    padding: 0 0 12px;
+    overflow-wrap: anywhere;
+  }
+
+  /* The last row above it draws no bottom line, so a closing note needs one. */
+  .row + p.hint,
+  .rule-row + p.hint { border-top: 1px solid var(--border); }
+
+  /* A hint that reports a problem rather than explaining a field: backups off,
+     or the last copy being older than two cycles. */
+  .hint-warn { color: var(--danger); }
+
+  .path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+  }
+
+  .ctl {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* Select fills its container, so the width is set here. */
+  .select { width: 200px; }
+  .ctl.wide { width: 280px; }
+  .select > :global(*),
+  .ctl.wide > :global(*) { flex: 1; min-width: 0; }
+
+  .num,
+  .mono { font-family: var(--font-mono); }
+
+  .num {
+    width: 76px;
+    text-align: right;
+  }
+
+  /* One width for every unit, or the fields above and below would not line up. */
+  .unit {
+    width: 24px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px 0;
+    border-top: 1px solid var(--border);
   }
 
   .check {
@@ -1958,53 +2113,57 @@
     font-size: 13px;
   }
 
-  /* Replaced the .radio-row of native radios; the margin it carried lives on.
-     No top margin: the "Тема" caption above supplies the separation now, and
-     .sub-label already carries its own 6px below. Keeping both put 16px between
-     the caption and its own control while the accent presets below use 6 — the
-     caption looked attached to the wrong thing. */
-  .theme-seg {
-    margin-bottom: 12px;
+  @media (max-width: 760px) {
+    .row { flex-wrap: wrap; }
+    .row:has(> .ctl:not(.select)) .row-text { flex-basis: 100%; }
   }
 
-  /* The gap the caption needs from the field above it. .sub-label is used both
-     here and for the accent presets, but only this one follows a form field. */
-  .theme-label {
-    margin-top: 12px;
-  }
+  /* ===== Colours ===== */
+  /* The widest control on the page: with the "restore" button in it there is no
+     room left beside the label, so it drops below instead of crushing the text. */
+  .row:has(> .main-colors) { flex-wrap: wrap; }
+  .row:has(> .main-colors) .row-text { flex-basis: 220px; }
 
-  .sub-label {
-    font-size: 12px;
-    color: var(--text-secondary);
-    margin-bottom: 6px;
-  }
-
-  .preset-row {
-    display: flex;
-    gap: 6px;
+  .main-colors {
     flex-wrap: wrap;
-    align-items: center;
+    justify-content: flex-end;
+    gap: 8px 16px;
+    flex-shrink: 1;
   }
 
-  .autosave-note {
-    margin: 0;
-    font-size: 12px;
-    color: var(--text-secondary);
-    min-height: 18px;
+  .color-input {
+    flex-shrink: 0;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: none;
+    cursor: pointer;
+    overflow: hidden;
   }
+
+  .color-input::-webkit-color-swatch-wrapper { padding: 0; }
+  .color-input::-webkit-color-swatch { border: none; border-radius: 0; }
+
+  /* A colour that is still the default gets a dashed frame: the swatch shows a
+     real colour either way, so without this there is no way to tell "this is
+     what the theme gives you" from "I picked exactly this". */
+  .color-input.is-default { border: 1px dashed var(--text-secondary); }
+
+  .preset-name { width: 180px; }
 
   .preset-select {
     position: relative;
-    display: inline-block;
-    max-width: 260px;
-    width: 100%;
+    width: 200px;
   }
 
   .preset-trigger {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     width: 100%;
+    background: var(--bg-primary);
     text-align: left;
   }
 
@@ -2039,20 +2198,17 @@
     box-shadow: 0 8px 24px -12px rgba(0, 0, 0, .45);
   }
 
-  /* Larger than the 11px dot used inline: in a list the swatch is the thing being
-     scanned, not a marker beside a word. */
-  .preset-select .swatch {
+  .swatch {
     width: 16px;
     height: 16px;
-    margin-right: 0;
-    vertical-align: 0;
     flex-shrink: 0;
+    border-radius: 50%;
   }
 
   .preset-option {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     width: 100%;
     padding: 5px 8px;
     border: none;
@@ -2061,52 +2217,9 @@
     text-align: left;
   }
 
-  .preset-option:hover {
-    background: var(--bg-hover);
-  }
-
-  .preset-option.selected {
-    color: var(--accent);
-    font-weight: 600;
-  }
-
-  .input-row {
-    display: flex;
-    gap: 6px;
-    align-items: center;
-  }
-
-  .swatch {
-    width: 11px;
-    height: 11px;
-    border-radius: 50%;
-    display: inline-block;
-    margin-right: 4px;
-    vertical-align: -1px;
-  }
-
-  .color-grid {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 8px 16px;
-    max-width: 380px;
-    margin-top: 12px;
-  }
-
-  .color-input {
-    width: 34px;
-    height: 26px;
-    padding: 0;
-    border-radius: 4px;
-  }
-
-  /* A colour that is still the default gets a dashed frame: the swatch shows a
-     real colour either way, so without this there is no way to tell "this is
-     what the theme gives you" from "I picked exactly this". */
-  .color-input.is-default {
-    border: 1px dashed var(--text-secondary);
-    opacity: 0.75;
-  }
+  .preset-option:hover,
+  .preset-option.selected { background: var(--bg-hover); }
+  .preset-option.selected { font-weight: 500; }
 
   /* A saved set and its delete button share one row: the button sits on top of
      the option rather than beside it, so the option itself keeps the full width
@@ -2121,233 +2234,164 @@
     min-width: 0;
   }
 
-  .option-del {
-    flex-shrink: 0;
-    padding: 2px 6px;
-    border: none;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--text-secondary);
-    font-size: 11px;
-    line-height: 1;
-  }
-
-  .option-del:hover {
-    color: var(--danger);
-    background: color-mix(in srgb, var(--danger) 10%, transparent);
-  }
-
-  .preset-name {
-    width: 160px;
-  }
-
-  /* Sits inside the label, so it only appears next to a field that actually
-     carries an override — an always-visible one would suggest every colour is
-     set. */
-  .unset-btn {
-    margin-left: auto;
-    padding: 0 5px;
-    border: none;
-    background: transparent;
-    color: var(--text-secondary);
-    font-size: 11px;
-    line-height: 1;
-  }
-
-  .unset-btn:hover {
-    color: var(--danger);
-    background: color-mix(in srgb, var(--danger) 10%, transparent);
-  }
+  .option-del:hover { color: var(--danger); }
 
   .advanced-colors {
-    margin-top: 14px;
-  }
-
-  .advanced-colors summary {
-    font-size: 12px;
-    color: var(--text-secondary);
-    cursor: pointer;
-    user-select: none;
-    padding: 2px 0;
-  }
-
-  .advanced-colors summary:hover {
-    color: var(--text-primary);
-  }
-
-  .advanced-colors .color-grid {
-    margin-top: 10px;
-  }
-
-  .hint {
-    font-size: 12px;
-    color: var(--text-secondary);
-    margin: 8px 0 0 0;
-  }
-
-  /* A hint that reports a problem rather than explaining a field: backups off,
-     or the last copy being older than two cycles. */
-  .hint-warn {
-    color: var(--danger, #d9534f);
-  }
-
-  /* Help */
-  .help-topic {
     border-top: 1px solid var(--border);
-    padding: 8px 0;
+    padding: 12px 0;
   }
 
-  .help-topic summary {
+  .advanced-colors .sub-label {
+    margin: 16px 0 8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .color-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 24px;
+    max-width: 440px;
+  }
+
+  /* Only next to a field that carries an override: an always-visible one would
+     suggest every colour is set. */
+  .unset-btn { margin-left: auto; }
+
+  .advanced-colors > button { margin-top: 16px; }
+
+  /* ===== Disclosures: advanced colours and the help topics ===== */
+  summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     cursor: pointer;
-    font-weight: 600;
-    font-size: 13px;
     list-style: none;
+    user-select: none;
   }
 
   /* Our own arrow instead of the default marker, which different engines draw
      differently (the same principle as the icons in Icon.svelte). */
-  .help-topic summary::marker,
-  .help-topic summary::-webkit-details-marker { display: none; }
+  summary::marker,
+  summary::-webkit-details-marker { display: none; }
 
-  .help-topic summary::before {
-    content: "▸";
-    display: inline-block;
-    width: 14px;
+  .caret {
+    display: inline-flex;
     color: var(--text-secondary);
+    transform: rotate(90deg);
+    transition: transform 120ms ease;
   }
 
-  .help-topic[open] summary::before { content: "▾"; }
+  details[open] > summary .caret { transform: rotate(-90deg); }
+
+  .help-topic { border-top: 1px solid var(--border); }
+
+  .help-topic summary {
+    padding: 14px 0;
+    font-size: 14px;
+    font-weight: 500;
+  }
+
+  /* The line under the tabs is already there. */
+  .sr-only + .help-topic { margin-top: -16px; border-top: none; }
+
+  .help-topic + p.hint { border-top: 1px solid var(--border); }
 
   .help-list {
-    margin: 8px 0 4px 14px;
-    font-size: 12px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+    gap: 12px 24px;
+    margin: 0 0 20px;
+    line-height: 1.5;
   }
 
-  .help-list dt {
-    font-weight: 600;
-    margin-top: 8px;
-  }
+  .help-list dt { color: var(--text-secondary); }
+  .help-list dd { margin: 0; }
 
-  .help-list dd {
-    margin: 2px 0 0 0;
-    color: var(--text-secondary);
-    line-height: 1.45;
-  }
-
-  /* Suggestions sit apart from the rules themselves: they are not yet part of the
-     settings and must not read as rows already in effect. */
-  .rule-suggestions {
-    margin-top: 6px;
-    padding: 8px;
-    border: 1px dashed var(--border);
-    border-radius: var(--radius);
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .suggestion-row {
-    cursor: pointer;
-    align-items: center;
-  }
-
+  /* ===== Lists: app rules, categories, statuses ===== */
   .rule-row {
-    display: flex;
-    gap: 6px;
-    align-items: center;
-    margin-bottom: 6px;
+    gap: 12px;
+    min-height: 44px;
+    padding: 6px 0;
   }
 
-  .rule-row input {
+  .rule-row > input:not(.color-input) {
     flex: 1;
     min-width: 0;
   }
 
-  /* The category picker in a rule row. The native <select> it replaced was sized
-     by its widest option; Select fills its container instead, so the width is set
-     here rather than letting it collapse to nothing in the flex row. */
-  .rule-cat {
-    flex: 0 0 150px;
-    display: block;
+  /* A name in a list reads as text until it is edited. */
+  .rule-row > .name {
+    border-color: transparent;
+    background: transparent;
+    padding-left: 0;
   }
 
-  .rule-row input.cat-color {
-    flex: 0 0 34px;
-    width: 34px;
-    height: 26px;
-    padding: 1px 2px;
-    cursor: pointer;
-  }
+  .rule-row > .name:disabled { color: var(--text-primary); opacity: 1; }
+  .rule-row > .name:not(:disabled):hover { border-color: var(--border); padding-left: 10px; }
+  .rule-row > .name:focus { padding-left: 10px; }
 
-  .keybind-list {
+  /* Pulled out by its padding so the icon itself ends on the right edge. */
+  .rule-row > .btn-icon { padding: 6px; margin-right: -6px; }
+  .rule-row > .btn-icon:hover { color: var(--danger); }
+
+  .rule-cat { flex: 0 0 160px; }
+
+  /* Suggestions sit apart from the rules themselves: they are not yet part of the
+     settings and must not read as rows already in effect. */
+  .rule-suggestions {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 12px;
+    border: 1px dashed var(--text-secondary);
+    border-radius: var(--radius);
   }
 
-  /* A group heading inside a section: global and local hotkeys live on one tab,
-     but they are different mechanisms and must not read as one continuous
-     list. */
-  .keybind-group {
-    margin: 12px 0 6px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--text-secondary);
-  }
-  .keybind-group:first-of-type {
-    margin-top: 0;
-  }
-
-  .keybind-row {
+  .suggestion-row {
     display: flex;
     align-items: center;
     gap: 8px;
-  }
-
-  .keybind-label {
-    flex: 1;
-    font-size: 13px;
-  }
-
-  .keybind-combo {
-    font-size: 12px;
-    font-family: inherit;
-    padding: 4px 10px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--bg-secondary);
-    min-width: 120px;
-    text-align: center;
+    width: 100%;
     cursor: pointer;
   }
 
+  /* ===== Hotkeys ===== */
+  .keybind-row {
+    gap: 8px;
+    min-height: 44px;
+    padding: 6px 0;
+  }
+
+  .keybind-combo {
+    min-width: 128px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    text-align: center;
+  }
+
   .keybind-combo.recording {
+    min-width: 280px;
     border-color: var(--accent);
     color: var(--text-secondary);
     cursor: default;
-    min-width: 220px;
   }
 
-  .key-ok {
-    font-size: 11px;
-    color: var(--success);
-    margin-left: 6px;
-    text-transform: none;
-    letter-spacing: 0;
-  }
-
-  .key-warn {
-    font-size: 11px;
-    color: var(--cat-home);
-    margin-left: 6px;
-    text-transform: none;
-    letter-spacing: 0;
+  .autosave-note {
+    min-height: 18px;
+    font-size: 12px;
+    color: var(--text-secondary);
   }
 
   code {
-    background: var(--bg-secondary);
     padding: 1px 4px;
     border-radius: 4px;
+    background: var(--bg-hover);
+    font-family: var(--font-mono);
     font-size: 0.95em;
   }
+
+  /* A flag broken after its dashes cannot be read or copied; a path may wrap. */
+  p.hint:not(.lead) code { white-space: nowrap; }
 </style>

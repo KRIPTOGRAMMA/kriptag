@@ -72,8 +72,10 @@
     position: absolute;
     inset: 0;
     border-radius: 999px;
-    background: var(--bg-secondary);
-    border: 1px solid var(--border);
+    /* A mid grey rather than a surface colour: the knob is --bg-card, and on a dark
+       theme an off switch drawn from the surfaces could not be seen at all. */
+    background: color-mix(in srgb, var(--text-secondary) 50%, var(--bg-primary));
+    border: 1px solid var(--text-secondary);
     transition: background 160ms ease, border-color 160ms ease;
     /* It lies over the input. Inside a <label> the click still got through; without
        one the switch did nothing. */
@@ -87,9 +89,8 @@
     width: 15px;
     height: 15px;
     border-radius: 50%;
-    /* A raised white knob rather than a flat grey one: it keeps the same colour in
-       both states, so the eye tracks the movement instead of a colour change, and
-       the shadow is what separates it from the accent fill when switched on. */
+    /* A raised knob that keeps the same colour in both states, so the eye tracks
+       the movement instead of a colour change. */
     background: var(--bg-card);
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
     /* Slightly past its stop and back. The overshoot is what makes the switch feel

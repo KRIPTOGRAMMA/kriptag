@@ -4,7 +4,8 @@
   import { api } from "../api/tauri";
   import type { ModelOption, ModelKind } from "../types";
 
-  import { t } from "../i18n.svelte";
+  import { t, i18n } from "../i18n.svelte";
+  import { localeTag } from "../datetime";
 
   // Which model this picker manages. Defaults to the chat model: the component
   // existed for it alone before voice input, and both call sites that predate the
@@ -23,8 +24,12 @@
   let error: string | null = $state(null);
   let unlisten: (() => void) | null = null;
 
-  const mb = (b: number) => (b / 1024 / 1024).toFixed(1);
-  const gb = (b: number) => (b / 1024 / 1024 / 1024).toFixed(1);
+  // Decimal units, as in the names of the download pages; below a gigabyte the size
+  // is in megabytes, or the smallest speech model would read as "0.1 GB".
+  function size(b: number): string {
+    if (b < 1e9) return t("{n} МБ", { n: Math.round(b / 1e6) });
+    return t("{n} ГБ", { n: (b / 1e9).toLocaleString(localeTag(i18n.lang), { maximumFractionDigits: 1 }) });
+  }
 
   const selectedUrl = $derived(
     usingCustomUrl ? customUrl : (options.find(o => o.id === selectedId)?.url ?? "")
@@ -97,15 +102,9 @@
 </script>
 
 <div class="model-picker">
-  {#if exists}
-    <div class="status ok">✓ {t("Модель загружена ({mb} МБ)", { mb: mb(sizeBytes) })}</div>
-  {:else}
-    <div class="status">{t("Модель не найдена")}</div>
-  {/if}
-
   <div class="option-list">
     {#each options as opt (opt.id)}
-      <label class="option" class:active={!usingCustomUrl && selectedId === opt.id}>
+      <label class="option">
         <input
           type="radio"
           name="model-option-{kind}"
@@ -116,9 +115,8 @@
         <div class="option-body">
           <div class="option-title">
             {opt.name}
-            {#if opt.recommended}<span class="chip-recommended">{t("рекомендуется")}</span>{/if}
+            {#if opt.recommended}<span class="recommended">{t("рекомендуется")}</span>{/if}
           </div>
-          <div class="option-meta">{t("~{gb} ГБ · от {ram} ГБ ОЗУ", { gb: gb(opt.size_bytes), ram: opt.ram_gb })}</div>
           <!--
             The description arrives from Rust (commands/model.rs) as a fixed
             string rather than from the DB, so it is translated at render time,
@@ -127,10 +125,11 @@
           -->
           <div class="option-desc">{t(opt.description)}</div>
         </div>
+        <div class="option-meta">{t("{size}, ОЗУ от {ram} ГБ", { size: size(opt.size_bytes), ram: opt.ram_gb })}</div>
       </label>
     {/each}
 
-    <label class="option" class:active={usingCustomUrl}>
+    <label class="option">
       <input
         type="radio"
         name="model-option-{kind}"
@@ -153,14 +152,19 @@
   </div>
 
   {#if downloading}
-    <div class="progress-track">
-      <div class="progress-fill" style="width:{pct}%;"></div>
+    <div class="progress">
+      <div class="progress-track">
+        <div class="progress-fill" style="transform:scaleX({pct / 100});"></div>
+      </div>
+      <span class="progress-label">{t("Загрузка… {pct}%", { pct })}</span>
     </div>
-    <div class="progress-label">{t("Загрузка… {pct}%", { pct })}</div>
   {:else}
-    <button class="btn-primary btn-sm" onclick={download} disabled={!selectedUrl}>
-      {exists ? t("Перекачать") : t("Скачать модель")}
-    </button>
+    <div class="foot">
+      <button class:btn-primary={!exists} onclick={download} disabled={!selectedUrl}>
+        {exists ? t("Перекачать") : t("Скачать модель")}
+      </button>
+      <span class="status">{exists ? t("Модель загружена, {size}", { size: size(sizeBytes) }) : t("Модель не найдена")}</span>
+    </div>
   {/if}
 
   {#if error}
@@ -172,93 +176,94 @@
   .model-picker {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 12px;
   }
-  .status {
-    font-size: 13px;
-    color: var(--text-secondary);
-  }
-  .status.ok {
-    color: var(--success);
-  }
-  .option-list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
+
+  .option-list { border-bottom: 1px solid var(--border); }
+
   .option {
     display: flex;
-    gap: 8px;
+    gap: 12px;
     align-items: flex-start;
-    padding: 8px 10px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
+    padding: 10px 0;
+    border-top: 1px solid var(--border);
     cursor: pointer;
   }
-  .option.active {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 6%, transparent);
-  }
+
+  /* Drawn here: WebKitGTK paints a native radio with the GTK theme, past the
+     app's colours. */
   .option input[type="radio"] {
-    margin-top: 3px;
+    appearance: none;
     flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    padding: 0;
+    border: 1px solid var(--text-secondary);
+    border-radius: 50%;
+    background: transparent;
+    cursor: inherit;
   }
+
+  .option input[type="radio"]:checked { border: 5px solid var(--accent); }
+
   .option-body {
     flex: 1;
     min-width: 0;
   }
-  .option-title {
-    font-size: 13px;
-    font-weight: 600;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .chip-recommended {
-    font-size: 10px;
-    font-weight: 500;
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--accent) 15%, transparent);
-    color: var(--accent);
-  }
-  .option-meta {
-    font-size: 11px;
-    color: var(--text-secondary);
-    margin-top: 2px;
-  }
-  .option-desc {
-    font-size: 12px;
-    color: var(--text-secondary);
-    margin-top: 3px;
-  }
-  .custom-url-input {
-    display: block;
-    width: 100%;
-    margin-top: 6px;
-    box-sizing: border-box;
-    font-size: 12px;
-    padding: 4px 6px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    background: var(--bg-primary);
-    color: var(--text-primary);
-  }
-  .progress-track {
-    background: var(--bg-secondary);
-    border-radius: 6px;
-    height: 10px;
-    overflow: hidden;
-  }
-  .progress-fill {
-    background: var(--accent);
-    height: 100%;
-    transition: width 0.2s;
-  }
+
+  .option-title { font-size: 13px; }
+
+  .recommended,
+  .option-desc,
+  .option-meta,
+  .status,
   .progress-label {
     font-size: 12px;
     color: var(--text-secondary);
   }
+
+  .recommended { margin-left: 4px; }
+
+  .option-meta,
+  .progress-label {
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+  }
+
+  .option-meta { margin-top: 1px; }
+
+  .custom-url-input {
+    display: block;
+    width: 100%;
+    margin-top: 6px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  .foot,
+  .progress {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 32px;
+  }
+
+  .progress-track {
+    flex: 1;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--bg-hover);
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    background: var(--accent);
+    transform-origin: left;
+    transition: transform 0.2s;
+  }
+
   .error {
     font-size: 12px;
     color: var(--danger);
