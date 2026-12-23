@@ -674,7 +674,7 @@
     },
 
     // --- дашборд / ИИ / модель ---
-    get_activity_by_day: () => [],
+    get_activity_by_day: () => db.activityByDay ?? [],
     get_task_completions_by_day: () => {
       // Локальные сутки, как date(completed_at,'localtime') в бэкенде
       const byDay = {};
@@ -687,7 +687,7 @@
     },
     get_completions_for_day: ({ date }) =>
       db.tasks.filter((t) => t.completed_at && localDayKey(t.completed_at) === date).map((t) => ({ id: t.id, title: t.title })),
-    get_hourly_activity: () => [],
+    get_hourly_activity: () => db.hourlyActivity ?? [],
     // Помодоро: мок не гоняет реальный цикл (Study-режим не в скоупе e2e) —
     // фиксированное "off", тесты виджета переопределяют через db.pomodoro при сидировании.
     get_pomodoro_state: () => db.pomodoro ?? { phase: "off", until: null },
@@ -714,7 +714,7 @@
     // Пончик «Выполнено по категориям»: пусто, если сид не задал иного
     // (db.categoryDistribution: [{category, count}]) — v0.9.47
     get_category_distribution: () => db.categoryDistribution ?? [],
-    get_active_idle_ratio: () => ({ today_active: 0, today_idle: 0, week_active: 0, week_idle: 0 }),
+    get_active_idle_ratio: () => db.activeIdle ?? ({ today_active: 0, today_idle: 0, week_active: 0, week_idle: 0 }),
     // v0.9.30: мониторинга в e2e нет, поэтому простой берётся из сида
     // (db.blockIdle: { "YYYY-MM-DD": [{task_id, idle_mins, ...}] }).
     get_block_idle: ({ date }) => (db.blockIdle ?? {})[date] ?? [],
@@ -730,7 +730,7 @@
     // v0.9.54: сид, а не пустой список. Раньше панель приложений не
     // рендерилась вообще ({#if appUsage.length > 0}), и переключатель периода
     // внутри неё был недосягаем для тестов.
-    get_app_usage: () => db.appUsage ?? [],
+    get_app_usage: ({ days }) => (days === 7 ? db.appUsageWeek : null) ?? db.appUsage ?? [],
     // Зеркало uncategorized_apps_impl: отдаём только приложения без правила.
     // Без этого фильтра тест не отличил бы «ИИ предложил» от «показали всё».
     get_uncategorized_apps: () => {
@@ -749,10 +749,14 @@
       const rules = db.aiAppRules ?? [];
       setTimeout(() => window.__mockEmit("ai-app-rules", { rules, error: db.aiAppRulesError ?? null }), 0);
     },
-    get_app_category_time: () => [],
+    get_app_category_time: () => db.appCategoryTime ?? [],
     dashboard_insight: () => {},
-    summarize_day: () => {},
-    summarize_week: () => {},
+    summarize_day: () => {
+      setTimeout(() => window.__mockEmit("period-summary", { kind: "day", result: "Итог: day", error: null }), 0);
+    },
+    summarize_week: () => {
+      setTimeout(() => window.__mockEmit("period-summary", { kind: "week", result: "Итог: week", error: null }), 0);
+    },
     // Планировщик: детерминированный «ИИ» — первый бэклог-таск в 10:00 на 60 мин
     ai_plan_day: () => {
       const t = db.tasks.find(

@@ -9,6 +9,7 @@
   import { t, tErr, i18n } from "../lib/i18n.svelte";
   import { localDateKey, pad2, localeTag } from "../lib/datetime";
   import { formatMinutes } from "../lib/duration";
+  import { hourTicks, lastDays } from "../lib/activityChart";
   import { clampTipX } from "../lib/menuPos";
   import { loadUiState, saveUiState } from "../lib/uistate";
 
@@ -58,7 +59,7 @@
   let activityDays: ActivityDay[] = $state([]);
   let taskCompletions: TaskCompletion[] = $state([]);
   let categories: CategoryCount[] = $state([]);
-  let ratio: ActiveIdleRatio | null = $state(null);
+  let ratio = $state<ActiveIdleRatio | null>(null);
   let settings: AppSettings | null = $state(null);
   let error: string | null = $state(null);
   let pomodoroStats: PomodoroStats | null = $state(null);
@@ -68,6 +69,9 @@
   let appCategories: { category: string; minutes: number }[] = $state([]);
   let appPeriod: 1 | 7 = $state(1);
   let domainUsage: { domain: string; minutes: number }[] = $state([]);
+  // Whether either period has app data. The card holds the period switch, so
+  // hiding it on an empty "today" would also hide the way to the week.
+  let hasAppData = $state(false);
 
   async function loadAppUsage(days: 1 | 7) {
     appPeriod = days;
@@ -78,6 +82,7 @@
       // Empty while track_domains is off — a normal state, the sites block is
       // simply not shown.
       domainUsage = await api.getDomainUsage(days);
+      hasAppData ||= appUsage.length > 0 || (days === 1 && (await api.getAppUsage(7)).length > 0);
     } catch {
       appUsage = [];
       appCategories = [];
@@ -85,14 +90,16 @@
     }
   }
 
-  let insightText: string | null = $state(null);
-  let insightError: string | null = $state(null);
-  let insightPending = $state(false);
-
-  let summaryText: string | null = $state(null);
-  let summaryError: string | null = $state(null);
-  let summaryPending: "day" | "week" | null = $state(null);
-  let summaryKind: "day" | "week" | null = $state(null);
+  // Three AI texts behind one switch. Each keeps its own result, so going back to
+  // one already generated does not ask the model again.
+  type AiKind = "day" | "week" | "insight";
+  let aiKind: AiKind = $state("day");
+  let aiTexts: Record<AiKind, { result: string | null; error: string | null }> = $state({
+    day: { result: null, error: null },
+    week: { result: null, error: null },
+    insight: { result: null, error: null },
+  });
+  let aiPending: AiKind | null = $state(null);
 
   // Labels for APPLICATION categories (the glob tracking rules, a fixed set). Task
   // categories are user-defined and come from categoryStore. This is a FIXED set in
@@ -106,7 +113,7 @@
     Other: t("Другое"),
   });
 
-  const donutData = $derived.by(() => {
+  const categoryRows = $derived.by(() => {
     // The order and colours come from the categories table; legacy values (the
     // category was deleted but tasks remain in history) go grey at the end.
     const known = categoryStore.categories.map(c => ({
@@ -121,28 +128,8 @@
       .map(x => ({ category: x.category, label: x.category, color: "#888888", count: x.count }));
     return [...known, ...legacy].filter(d => d.count > 0);
   });
-  const donutTotal = $derived(donutData.reduce((s, d) => s + d.count, 0));
-
-  const R = 45;
-  const CIRC = 2 * Math.PI * R;
-  const SEG_GAP = 2; // px of gap between segments
-
-  // The donut's segments: arc length minus the gap, with a cumulative offset.
-  const donutSegments = $derived.by(() => {
-    const gap = donutData.length > 1 ? SEG_GAP : 0;
-    let start = 0;
-    return donutData.map(d => {
-      const arc = (d.count / donutTotal) * CIRC;
-      const seg = {
-        ...d,
-        dash: Math.max(arc - gap, 0.1),
-        offset: -(start + gap / 2),
-        percent: Math.round((d.count / donutTotal) * 100),
-      };
-      start += arc;
-      return seg;
-    });
-  });
+  const categoryTotal = $derived(categoryRows.reduce((s, d) => s + d.count, 0));
+  const categoryMax = $derived(Math.max(1, ...categoryRows.map(d => d.count)));
 
   function pct(active: number, idle: number): number | null {
     const total = active + idle;
@@ -299,12 +286,6 @@
   }
 
   // --- The "hour x weekday" heatmap ---
-  // The activity list opens on the last few days. Thirty rows of a bar chart is a
-  // wall that pushes everything below it off the screen, and the recent days are
-  // the ones actually read.
-  const ACTIVITY_COLLAPSED = 5;
-  let activityExpanded = $state(false);
-
   let hourly: { weekday: number; hour: number; minutes: number }[] = $state([]);
   const HOURS = Array.from({ length: 24 }, (_, i) => i);
   const WEEKDAY_LABELS = $derived([t("Пн"), t("Вт"), t("Ср"), t("Чт"), t("Пт"), t("Сб"), t("Вс")]);
@@ -347,47 +328,44 @@
       }
 
       unlisteners.push(await listen<InsightPayload>("dashboard-insight", (event) => {
-        insightPending = false;
-        insightText = event.payload.result;
-        insightError = event.payload.error;
+        if (aiPending === "insight") aiPending = null;
+        aiTexts.insight = event.payload;
       }));
 
       unlisteners.push(await listen<SummaryPayload>("period-summary", (event) => {
-        summaryPending = null;
-        summaryKind = event.payload.kind;
-        summaryText = event.payload.result;
-        summaryError = event.payload.error;
+        const { kind, result, error } = event.payload;
+        if (aiPending === kind) aiPending = null;
+        aiTexts[kind] = { result, error };
       }));
     })();
 
     return () => unlisteners.forEach(u => u());
   });
 
-  async function refreshSummary(kind: "day" | "week") {
-    summaryPending = kind;
-    summaryError = null;
+  async function refreshAi() {
+    const kind = aiKind;
+    aiPending = kind;
+    aiTexts[kind].error = null;
     try {
-      await (kind === "day" ? api.summarizeDay() : api.summarizeWeek());
+      if (kind === "day") await api.summarizeDay();
+      else if (kind === "week") await api.summarizeWeek();
+      else await api.dashboardInsight();
     } catch (e) {
-      summaryPending = null;
-      summaryError = String(e);
+      aiPending = null;
+      aiTexts[kind].error = String(e);
     }
   }
 
-  async function refreshInsight() {
-    insightPending = true;
-    insightError = null;
-    try {
-      await api.dashboardInsight();
-    } catch (e) {
-      insightPending = false;
-      insightError = String(e);
-    }
-  }
+  // --- Activity by day: the last 30 days as columns ---
+  const CHART_DAYS = 30;
+  const chart = $derived(lastDays(activityDays, CHART_DAYS, new Date()));
+  const chartTicks = $derived(hourTicks(Math.max(...chart.map(d => d.minutes))));
+  // The column under the pointer: its exact value replaces the weekly summary in
+  // the panel's header.
+  let hoveredDay = $state<ActivityDay | null>(null);
 
-  function maxMinutes(days: ActivityDay[]) {
-    return Math.max(...days.map(d => d.minutes), 1);
-  }
+  const todayPct = $derived(ratio ? pct(ratio.today_active, ratio.today_idle) : null);
+  const weekPct = $derived(ratio ? pct(ratio.week_active, ratio.week_idle) : null);
 
   // Project goals: active projects with a goal set (tasks and/or minutes)
   const goalProjects = $derived(
@@ -413,238 +391,194 @@
 </script>
 
 <div class="dash">
-  <h2 class="page-title" style="margin-bottom:14px;">{t("Дашборд")}</h2>
+  <h1 class="page-title">{t("Дашборд")}</h1>
 
   {#if error}
     <div class="alert">{error}</div>
   {/if}
 
-  <div class="tiles">
-    <div class="tile">
+  <section class="card tiles">
+    <div>
       <div class="tile-n">{tiles.today}</div>
-      <div class="tile-l">{t("Сегодня")}</div>
+      <div class="tile-l">{t("Выполнено сегодня")}</div>
     </div>
-    <div class="tile">
+    <div>
       <div class="tile-n">{tiles.week}</div>
       <div class="tile-l">{t("За неделю")}</div>
     </div>
-    <div class="tile">
+    <div>
       <div class="tile-n">{tiles.best}</div>
       <div class="tile-l">{t("Лучший день")}</div>
     </div>
-  </div>
+    <div>
+      <div class="tile-n">{formatMinutes((ratio?.today_active ?? 0) / 60, t)}</div>
+      <div class="tile-l">
+        {todayPct === null ? t("Активное время") : t("Активное время, {pct}%", { pct: todayPct })}
+      </div>
+    </div>
+  </section>
 
+  <!-- Activity by day -->
+  <section class="card panel">
+    <div class="panel-head">
+      <h3 class="section-title">{t("Активность по дням")}</h3>
+      <span class="note">
+        {#if hoveredDay}
+          {fmtDay(hoveredDay.date)}: {formatMinutes(hoveredDay.minutes, t)}
+        {:else if ratio && weekPct !== null}
+          {t("{dur} за неделю, {pct}% активного времени", { dur: formatMinutes(ratio.week_active / 60, t), pct: weekPct })}
+        {/if}
+      </span>
+    </div>
+
+    {#if chart.every(d => d.minutes === 0)}
+      <div class="empty">{t("Нет данных")}</div>
+    {:else}
+      <div class="chart">
+        <div class="axis" aria-hidden="true">
+          {#each chartTicks as m (m)}
+            <span style="top:{100 - (m / chartTicks[0]) * 100}%;">{m === 0 ? "0" : formatMinutes(m, t)}</span>
+          {/each}
+        </div>
+        <div class="plot" role="list" onmouseleave={() => hoveredDay = null}>
+          {#each chartTicks as m (m)}
+            <span class="gridline" style="top:{100 - (m / chartTicks[0]) * 100}%;" aria-hidden="true"></span>
+          {/each}
+          {#each chart as day, i (day.date)}
+            <div
+              class="day"
+              class:today={i === CHART_DAYS - 1}
+              role="listitem"
+              aria-label="{fmtDay(day.date)}: {formatMinutes(day.minutes, t)}"
+              onmouseenter={() => hoveredDay = day}
+            >
+              {#if day.minutes > 0}
+                <div class="day-bar" style="height:{(day.minutes / chartTicks[0]) * 100}%;"></div>
+              {/if}
+            </div>
+          {/each}
+        </div>
+        <!-- One label a week, counted back from today -->
+        <div class="chart-dates" aria-hidden="true">
+          {#each chart as day, i (day.date)}
+            {#if i === CHART_DAYS - 1}
+              <span class="today" style="grid-column:{i + 1};">{t("сегодня")}</span>
+            {:else if (CHART_DAYS - 1 - i) % 7 === 0}
+              <span style="grid-column:{i + 1};">{fmtDay(day.date)}</span>
+            {/if}
+          {/each}
+        </div>
+      </div>
+    {/if}
+  </section>
+
+  <!-- Half-width panels only. Most are conditional, so their number depends on the
+       data; the last of an odd number takes the whole row (see .grid). -->
   <div class="grid">
-    <!-- The donut by category -->
-    <section class="card panel">
-      <h3 class="section-title">{t("Выполнено по категориям")}</h3>
-
-      {#if donutData.length === 0}
-        <div class="empty">{t("Нет выполненных задач")}</div>
-      {:else}
-        <div class="donut-row">
-          <svg viewBox="0 0 120 120" width="132" height="132" role="img" aria-label={t("Выполненные задачи по категориям")}>
-            <g transform="rotate(-90 60 60)">
-              {#each donutSegments as seg (seg.category)}
-                <circle
-                  cx="60" cy="60" r={R}
-                  fill="none"
-                  stroke={seg.color}
-                  stroke-width="16"
-                  stroke-dasharray="{seg.dash} {CIRC - seg.dash}"
-                  stroke-dashoffset={seg.offset}
-                >
-                  <title>{seg.label}: {seg.count} ({seg.percent}%)</title>
-                </circle>
-              {/each}
-            </g>
-            <text x="60" y="57" text-anchor="middle" class="donut-total">{donutTotal}</text>
-            <text x="60" y="74" text-anchor="middle" class="donut-caption">{t("всего")}</text>
-          </svg>
-
-          <ul class="legend">
-            {#each donutSegments as seg (seg.category)}
-              <li>
-                <span class="swatch" style="background:{seg.color};"></span>
-                <span>{seg.label}</span>
-                <span class="muted">{seg.count} · {seg.percent}%</span>
-              </li>
+    {#if hasAppData}
+      {@const maxApp = Math.max(...appUsage.map(a => a.minutes), 1)}
+      <section class="card panel">
+        <div class="panel-head apps-head">
+          <h3 class="section-title">{t("Приложения")}</h3>
+          <div class="seg">
+            <button class:active={appPeriod === 1} onclick={() => loadAppUsage(1)}>{t("Сегодня")}</button>
+            <button class:active={appPeriod === 7} onclick={() => loadAppUsage(7)}>{t("Неделя")}</button>
+          </div>
+        </div>
+        {#if appUsage.length === 0}
+          <div class="empty">{t("Нет данных")}</div>
+        {:else}
+          <ul class="rows">
+            {#each appUsage as a (a.app)}
+            <li class="bar-row">
+              <span class="bar-name" title={a.app}>{a.app}</span>
+              <div class="track"><div class="fill" style="width:{Math.round((a.minutes / maxApp) * 100)}%;"></div></div>
+              <span class="bar-val">{formatMinutes(a.minutes, t)}</span>
+            </li>
             {/each}
           </ul>
-        </div>
-      {/if}
-    </section>
-
-    <!-- Active versus idle -->
-    <section class="card panel">
-      <h3 class="section-title">{t("Активное время")}</h3>
-
-      {#if ratio}
-        {#each [
-          { label: t("Сегодня"), value: pct(ratio.today_active, ratio.today_idle), active: ratio.today_active },
-          { label: t("Неделя"), value: pct(ratio.week_active, ratio.week_idle), active: ratio.week_active },
-        ] as row (row.label)}
-          <div class="ratio-row">
-            <div class="ratio-head">
-              <span>{row.label}</span>
-              <span class="muted">
-                {#if row.value === null}
-                  {t("нет данных")}
-                {:else}
-                  {t("{pct}% актив · {dur}", { pct: row.value, dur: formatMinutes(row.active / 60, t) })}
-                {/if}
-              </span>
-            </div>
-            <div class="track">
-              <div class="fill" style="width:{row.value ?? 0}%;"></div>
-            </div>
-          </div>
-        {/each}
-      {:else}
-        <div class="empty">{t("Нет данных")}</div>
-      {/if}
-    </section>
-
-    <section class="card panel">
-      <h3 class="section-title">{t("ИИ-инсайт")}</h3>
-
-      {#if settings && settings.ai_provider === "none"}
-        <p class="muted" style="margin:0;">{t("ИИ отключён — включите провайдера в Настройках, чтобы получать инсайты.")}</p>
-      {:else}
-        <div class="ai-row">
-          <button onclick={refreshInsight} disabled={insightPending}>
-            {insightPending ? t("Думаю…") : t("Обновить")}
-          </button>
-          <div class="ai-text">
-            {#if insightError}
-              <span style="color:var(--danger);">{tErr(insightError)}</span>
-            {:else if insightText}
-              {insightText}
-            {:else if !insightPending}
-              <span class="muted">{t("Нажмите «Обновить», чтобы получить короткий разбор вашей продуктивности.")}</span>
-            {/if}
-          </div>
-        </div>
-      {/if}
-    </section>
-
-    <!-- Pomodoro: statistics and streaks -->
-    {#if pomodoroStats}
-      <section class="card panel">
-        <h3 class="section-title">{t("Помодоро")}</h3>
-        <!-- Its own rows rather than .goal-row: that layout is built around a
-             .track bar taking flex:1 between the label and the value. With no bar
-             to absorb the slack, a fixed 48px label and a 52px value left the
-             whole panel empty to the right. Here the label and the value are
-             pushed to opposite edges. -->
-        <dl class="stat-rows">
-          <div class="stat-row">
-            <dt>{t("сегодня")}</dt>
-            <dd>{pomodoroStats.today}</dd>
-          </div>
-          <div class="stat-row">
-            <dt>{t("за неделю")}</dt>
-            <dd>{pomodoroStats.week}</dd>
-          </div>
-          <div class="stat-row">
-            <dt>{t("стрик задач")}</dt>
-            <dd>{t("{n} дн.", { n: pomodoroStats.task_streak })}</dd>
-          </div>
-          <div class="stat-row">
-            <dt>{t("стрик помидоров")}</dt>
-            <dd>{t("{n} дн.", { n: pomodoroStats.pomodoro_streak })}</dd>
-          </div>
-        </dl>
+          {#if appCategories.length > 0}
+            <ul class="app-cats" title={t("Категории — по правилам «класс окна → категория» в Настройках → Мониторинг.")}>
+              {#each appCategories as c (c.category)}
+                <li class="cat-label" style="--cat:var(--cat-{c.category.toLowerCase()});">
+                  {CATEGORY_LABELS[c.category] ?? c.category}
+                  <span class="num">{formatMinutes(c.minutes, t)}</span>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        {/if}
       </section>
     {/if}
 
-    <!-- The day/week digest -->
     <section class="card panel">
-      <h3 class="section-title">{t("Резюме")}</h3>
-
-      {#if settings && settings.ai_provider === "none"}
-        <p class="muted" style="margin:0;">{t("ИИ отключён — резюме недоступно.")}</p>
+      <div class="panel-head">
+        <h3 class="section-title">{t("Выполнено по категориям")}</h3>
+        {#if categoryTotal > 0}<span class="note">{t("Всего: {n}", { n: categoryTotal })}</span>{/if}
+      </div>
+      {#if categoryRows.length === 0}
+        <div class="empty">{t("Нет выполненных задач")}</div>
       {:else}
-        <div class="ai-row">
-          <div class="btn-group">
-            <button onclick={() => refreshSummary("day")} disabled={summaryPending !== null}>
-              {summaryPending === "day" ? t("Думаю…") : t("День")}
-            </button>
-            <button onclick={() => refreshSummary("week")} disabled={summaryPending !== null}>
-              {summaryPending === "week" ? t("Думаю…") : t("Неделя")}
-            </button>
-          </div>
-          <div class="ai-text">
-            {#if summaryError}
-              <span style="color:var(--danger);">{tErr(summaryError)}</span>
-            {:else if summaryText}
-              <span class="muted" style="font-size:11px;display:block;margin-bottom:2px;">
-                {summaryKind === "day" ? t("За день") : t("За неделю")}
-              </span>
-              {summaryText}
-            {:else if summaryPending === null}
-              <span class="muted">{t("Резюме дня или недели: что сделано и сколько времени было активным.")}</span>
-            {/if}
-          </div>
-        </div>
+        <ul class="rows legend">
+          {#each categoryRows as c (c.category)}
+            <li class="bar-row">
+              <span class="bar-name" title={c.label}>{c.label}</span>
+              <div class="track">
+                <div class="fill" style="width:{Math.round((c.count / categoryMax) * 100)}%; background:{c.color};"></div>
+              </div>
+              <span class="bar-val">{c.count}, {Math.round((c.count / categoryTotal) * 100)}%</span>
+            </li>
+          {/each}
+        </ul>
       {/if}
     </section>
 
     <!-- Project goals (only if any project has one set) -->
     {#if goalProjects.length > 0}
       <section class="card panel">
-        <h3 class="section-title">{t("Цели проектов")}</h3>
-        <ul class="goals">
+        <div class="panel-head"><h3 class="section-title">{t("Цели проектов")}</h3></div>
+        <ul class="goals" title={t("Минуты — по трекингу задач проекта за период.")}>
           {#each goalProjects as p (p.id)}
             <li class="goal-item">
               <div class="goal-head">
-                <span class="goal-name">{p.name}</span>
-                <span class="muted">{p.goal_period === "month" ? t("месяц") : t("неделя")}</span>
+                <span class="goal-name" title={p.name}>{p.name}</span>
+                <span class="note">{p.goal_period === "month" ? t("За месяц") : t("За неделю")}</span>
               </div>
               {#if p.goal_tasks != null}
-                <div class="goal-row">
-                  <span class="goal-metric">{t("задачи")}</span>
+                <div class="bar-row">
+                  <span class="bar-name">{t("Задачи")}</span>
                   <div class="track">
-                    <div class="fill" class:done={p.goal_done_tasks >= p.goal_tasks}
+                    <div class="fill goal" class:done={p.goal_done_tasks >= p.goal_tasks}
                       style="width:{goalPct(p.goal_done_tasks, p.goal_tasks)}%;"></div>
                   </div>
-                  <span class="goal-val muted">{p.goal_done_tasks}/{p.goal_tasks}</span>
+                  <span class="bar-val goal-val">{t("{done} из {total}", { done: p.goal_done_tasks, total: p.goal_tasks })}</span>
                 </div>
               {/if}
               {#if p.goal_mins != null}
-                <div class="goal-row">
-                  <span class="goal-metric">{t("минуты")}</span>
+                <div class="bar-row">
+                  <span class="bar-name">{t("Время")}</span>
                   <div class="track">
-                    <div class="fill" class:done={p.goal_done_mins >= p.goal_mins}
+                    <div class="fill goal" class:done={p.goal_done_mins >= p.goal_mins}
                       style="width:{goalPct(p.goal_done_mins, p.goal_mins)}%;"></div>
                   </div>
-                  <span class="goal-val muted">{p.goal_done_mins}/{p.goal_mins}</span>
+                  <span class="bar-val goal-val">{t("{done} из {total}", { done: formatMinutes(p.goal_done_mins, t), total: formatMinutes(p.goal_mins, t) })}</span>
                 </div>
               {/if}
             </li>
           {/each}
         </ul>
-        <p class="muted" style="font-size:11px;margin:8px 0 0 0;">
-          {t("Минуты — по трекингу задач проекта за период.")}
-        </p>
       </section>
     {/if}
 
-    {#if projectTime.length > 0}
+    {#if pomodoroStats}
       <section class="card panel">
-        <h3 class="section-title">{t("Время по проектам (7 дней)")}</h3>
-        <ul class="goals">
-          {#each projectTime as pt}
-            <li class="goal-item">
-              <div class="goal-head">
-                <span class="goal-name">{pt.name}</span>
-              </div>
-              <div class="goal-row">
-                <span class="goal-val muted">{formatMinutes(pt.mins, t)}</span>
-              </div>
-            </li>
-          {/each}
-        </ul>
+        <div class="panel-head"><h3 class="section-title">{t("Помодоро")}</h3></div>
+        <dl class="stat-rows">
+          <div><dt>{t("Сегодня")}</dt><dd>{pomodoroStats.today}</dd></div>
+          <div><dt>{t("За неделю")}</dt><dd>{pomodoroStats.week}</dd></div>
+          <div><dt>{t("Задачи без перерыва")}</dt><dd>{t("{n} дн.", { n: pomodoroStats.task_streak })}</dd></div>
+          <div><dt>{t("Помидоры без перерыва")}</dt><dd>{t("{n} дн.", { n: pomodoroStats.pomodoro_streak })}</dd></div>
+        </dl>
       </section>
     {/if}
 
@@ -656,199 +590,173 @@
          disabled feature. -->
     {#if domainUsage.length > 0}
       {@const maxDomain = Math.max(...domainUsage.map(d => d.minutes), 1)}
-      <section class="card panel wide">
-        <h3 class="section-title">{t("Сайты")}</h3>
-        <div class="rows">
+      <section class="card panel">
+        <div class="panel-head">
+          <h3 class="section-title">{t("Сайты")}</h3>
+          <span class="note">{appPeriod === 7 ? t("За неделю") : t("Сегодня")}</span>
+        </div>
+        <ul class="rows">
           {#each domainUsage as d (d.domain)}
-            <div class="bar-row">
-              <span class="bar-date" title={d.domain}>{d.domain}</span>
-              <div class="track tall">
-                <div class="fill" style="width:{Math.round((d.minutes / maxDomain) * 100)}%;"></div>
-              </div>
+            <li class="bar-row">
+              <span class="bar-name" title={d.domain}>{d.domain}</span>
+              <div class="track"><div class="fill" style="width:{Math.round((d.minutes / maxDomain) * 100)}%;"></div></div>
               <span class="bar-val">{formatMinutes(d.minutes, t)}</span>
-            </div>
+            </li>
           {/each}
-        </div>
+        </ul>
       </section>
     {/if}
 
-    <!-- Applications (only if the window provider recorded anything) -->
-    {#if appUsage.length > 0}
-      {@const maxApp = Math.max(...appUsage.map(a => a.minutes), 1)}
-      <section class="card panel wide">
-        <div class="apps-head">
-          <h3 class="section-title" style="margin:0;">{t("Приложения")}</h3>
-          <div class="seg">
-            <button class:active={appPeriod === 1} onclick={() => loadAppUsage(1)}>{t("Сегодня")}</button>
-            <button class:active={appPeriod === 7} onclick={() => loadAppUsage(7)}>{t("Неделя")}</button>
-          </div>
+    {#if projectTime.length > 0}
+      <section class="card panel">
+        <div class="panel-head">
+          <h3 class="section-title">{t("Время по проектам")}</h3>
+          <span class="note">{t("За неделю")}</span>
         </div>
-
-        <div class="apps-cols">
-          <div class="rows" style="flex:1;min-width:0;">
-            {#each appUsage as a (a.app)}
-              <div class="bar-row">
-                <span class="bar-date" title={a.app}>{a.app}</span>
-                <div class="track tall">
-                  <div class="fill" style="width:{Math.round((a.minutes / maxApp) * 100)}%;"></div>
-                </div>
-                <span class="bar-val">{formatMinutes(a.minutes, t)}</span>
-              </div>
-            {/each}
-          </div>
-
-          <ul class="legend">
-            {#each appCategories as c (c.category)}
-              <li>
-                <span class="swatch" style="background:var(--cat-{c.category.toLowerCase()});"></span>
-                <span>{CATEGORY_LABELS[c.category] ?? c.category}</span>
-                <span class="muted">{formatMinutes(c.minutes, t)}</span>
-              </li>
-            {/each}
-          </ul>
-        </div>
-
-        <p class="muted" style="font-size:11px;margin:8px 0 0 0;">
-          {t("Категории — по правилам «класс окна → категория» в Настройках → Мониторинг.")}
-        </p>
+        <dl class="stat-rows">
+          {#each projectTime as pt}
+            <div><dt title={pt.name}>{pt.name}</dt><dd>{formatMinutes(pt.mins, t)}</dd></div>
+          {/each}
+        </dl>
       </section>
     {/if}
-
-    <!-- Activity by day -->
-    <section class="card panel wide">
-      <h3 class="section-title">{t("Активность по дням (мин)")}</h3>
-
-      {#if activityDays.length === 0}
-        <div class="empty">{t("Нет данных")}</div>
-      {:else}
-        {@const shown = activityDays.slice(-30)}
-        <!-- The scale stays tied to the full 30 days, not to what is on screen:
-             if it followed the collapsed slice, expanding would rescale every bar
-             already visible and the same day would look busier collapsed than
-             expanded. -->
-        {@const max = maxMinutes(shown)}
-        <div class="rows">
-          {#each activityExpanded ? shown : shown.slice(-ACTIVITY_COLLAPSED) as day (day.date)}
-            <div class="bar-row">
-              <span class="bar-date">{day.date}</span>
-              <div class="track tall">
-                <div class="fill" style="width:{Math.round((day.minutes / max) * 100)}%;"></div>
-              </div>
-              <span class="bar-val">{formatMinutes(day.minutes, t)}</span>
-            </div>
-          {/each}
-        </div>
-        {#if shown.length > ACTIVITY_COLLAPSED}
-          <button
-            class="btn-ghost btn-sm activity-more"
-            aria-expanded={activityExpanded}
-            onclick={() => activityExpanded = !activityExpanded}
-          >
-            {activityExpanded
-              ? t("Свернуть список")
-              : t("Показать все ({n})", { n: shown.length })}
-          </button>
-        {/if}
-      {/if}
-    </section>
-
-    <!-- The year in squares: completed tasks -->
-    <section class="card panel wide">
-      <h3 class="section-title">{t("Выполненные задачи за год")}</h3>
-
-      {#if taskCompletions.length === 0}
-        <div class="empty">{t("Нет данных")}</div>
-      {:else}
-        <div
-          class="cal-wrap"
-          bind:this={calWrapEl}
-          onmouseleave={() => { calTip = null; hoveredMonth = null; }}
-          role="presentation"
-        >
-          <!-- Month labels. Each sits in the column where its month starts, so the
-               label lines up with the first square of that month. aria-hidden: the
-               squares already carry a full date in aria-label, and a screen reader
-               reading a row of month names on its own would only add noise. -->
-          <div class="cal-months" style="--cal-cols: {calendar.cols}" aria-hidden="true">
-            {#each calendar.months as m (m.col)}
-              <!-- +2, not +1: column 1 is the weekday-label gutter.
-                   Hovering the name outlines that month across the grid. It stays a
-                   span rather than becoming a button: this row is aria-hidden, and a
-                   focusable control inside hidden content is reachable by keyboard
-                   while being unreadable by a screen reader. The squares below are
-                   the accessible path — they are real buttons, each with its date. -->
-              <span
-                class="cal-month"
-                class:on={hoveredMonth === m.key}
-                style="grid-column: {m.col + 2}"
-                onmouseenter={() => hoveredMonth = m.key}
-                role="presentation"
-              >{m.label}</span>
-            {/each}
-          </div>
-          <div class="cal-grid" style="--cal-cols: {calendar.cols}">
-            <!-- Weekday labels, one gutter column before the year. Only every other
-                 day is named: at this cell size seven stacked labels collide, and
-                 Mon/Wed/Fri is enough to count off the rows in between. The blanks
-                 are still rendered so each label keeps its own grid row.
-                 aria-hidden, like the month row: every square already carries its
-                 full date in aria-label, so read aloud these would only be noise. -->
-            {#each WEEKDAY_LABELS as label, row (label)}
-              <span class="cal-wd" style="grid-area: {row + 1} / 1" aria-hidden="true"
-                >{row % 2 === 0 ? label : ""}</span>
-            {/each}
-            {#each Array(calendar.lead) as _, i (i)}
-              <span class="cal-cell lead"></span>
-            {/each}
-            {#each calendar.days as day (day.date)}
-              <button
-                type="button"
-                class="cal-cell"
-                class:on={hoveredMonth === monthKey(day.date)}
-                data-date={day.date}
-                data-count={day.count}
-                data-month={monthKey(day.date)}
-                style={day.count > 0
-                  ? `background: color-mix(in srgb, var(--accent) ${CAL_MIX[calLevel(day.count)]}%, transparent);`
-                  : ""}
-                onmouseenter={(e) => { hoveredMonth = monthKey(day.date); showCalTip(e, day); }}
-                onfocus={() => hoveredMonth = monthKey(day.date)}
-                onclick={() => openCalPopup(day)}
-                aria-label="{fmtDay(day.date)}: {day.count}"
-              ></button>
-            {/each}
-          </div>
-        </div>
-      {/if}
-    </section>
-
-    <!-- Heatmap: the hours when work actually happens -->
-    <section class="card panel wide">
-      <h3 class="section-title">{t("Активность по часам (8 недель)")}</h3>
-
-      {#if hourly.length === 0}
-        <div class="empty">{t("Нет данных")}</div>
-      {:else}
-        <div class="heat">
-          {#each WEEKDAY_LABELS as label, row (label)}
-            <span class="heat-label">{label}</span>
-            {#each HOURS as h (h)}
-              {@const mins = heatMinutes(row, h)}
-              <span
-                class="heat-cell"
-                style={heatStyle(mins)}
-                title="{label} {pad2(h)}:00 — {formatMinutes(mins, t)}"
-              ></span>
-            {/each}
-          {/each}
-          <span class="heat-label"></span>
-          {#each HOURS as h (h)}
-            <span class="heat-hour">{h % 6 === 0 ? h : ""}</span>
-          {/each}
-        </div>
-      {/if}
-    </section>
   </div>
+
+  <!-- The year in squares: completed tasks -->
+  <section class="card panel">
+    <div class="panel-head">
+      <h3 class="section-title">{t("Выполненные задачи за год")}</h3>
+      {#if taskCompletions.length > 0}<span class="note">{t("Щелчок по дню открывает список")}</span>{/if}
+    </div>
+
+    {#if taskCompletions.length === 0}
+      <div class="empty">{t("Нет данных")}</div>
+    {:else}
+      <div
+        class="cal-wrap"
+        bind:this={calWrapEl}
+        onmouseleave={() => { calTip = null; hoveredMonth = null; }}
+        role="presentation"
+      >
+        <!-- Month labels. Each sits in the column where its month starts, so the
+             label lines up with the first square of that month. aria-hidden: the
+             squares already carry a full date in aria-label, and a screen reader
+             reading a row of month names on its own would only add noise. -->
+        <div class="cal-months" style="--cal-cols: {calendar.cols}" aria-hidden="true">
+          {#each calendar.months as m (m.col)}
+            <!-- +2, not +1: column 1 is the weekday-label gutter.
+                 Hovering the name outlines that month across the grid. It stays a
+                 span rather than becoming a button: this row is aria-hidden, and a
+                 focusable control inside hidden content is reachable by keyboard
+                 while being unreadable by a screen reader. The squares below are
+                 the accessible path — they are real buttons, each with its date. -->
+            <span
+              class="cal-month"
+              class:on={hoveredMonth === m.key}
+              style="grid-column: {m.col + 2}"
+              onmouseenter={() => hoveredMonth = m.key}
+              role="presentation"
+            >{m.label}</span>
+          {/each}
+        </div>
+        <div class="cal-grid" style="--cal-cols: {calendar.cols}">
+          <!-- Weekday labels, one gutter column before the year. Only every other
+               day is named: at this cell size seven stacked labels collide, and
+               Mon/Wed/Fri is enough to count off the rows in between. The blanks
+               are still rendered so each label keeps its own grid row.
+               aria-hidden, like the month row: every square already carries its
+               full date in aria-label, so read aloud these would only be noise. -->
+          {#each WEEKDAY_LABELS as label, row (label)}
+            <span class="cal-wd" style="grid-area: {row + 1} / 1" aria-hidden="true"
+              >{row % 2 === 0 ? label : ""}</span>
+          {/each}
+          {#each Array(calendar.lead) as _, i (i)}
+            <span class="cal-cell lead"></span>
+          {/each}
+          {#each calendar.days as day (day.date)}
+            <button
+              type="button"
+              class="cal-cell"
+              class:on={hoveredMonth === monthKey(day.date)}
+              class:today={day.date === calendar.days[calendar.days.length - 1].date}
+              data-date={day.date}
+              data-count={day.count}
+              data-month={monthKey(day.date)}
+              style={day.count > 0
+                ? `background: color-mix(in srgb, var(--accent) ${CAL_MIX[calLevel(day.count)]}%, transparent);`
+                : ""}
+              onmouseenter={(e) => { hoveredMonth = monthKey(day.date); showCalTip(e, day); }}
+              onfocus={() => hoveredMonth = monthKey(day.date)}
+              onclick={() => openCalPopup(day)}
+              aria-label="{fmtDay(day.date)}: {day.count}"
+            ></button>
+          {/each}
+        </div>
+      </div>
+    {/if}
+  </section>
+
+  <!-- Heatmap: the hours when work actually happens -->
+  <section class="card panel">
+    <div class="panel-head">
+      <h3 class="section-title">{t("Активность по часам")}</h3>
+      <span class="note">{t("За 8 недель")}</span>
+    </div>
+
+    {#if hourly.length === 0}
+      <div class="empty">{t("Нет данных")}</div>
+    {:else}
+      <div class="heat">
+        {#each WEEKDAY_LABELS as label, row (label)}
+          <span class="heat-label">{label}</span>
+          {#each HOURS as h (h)}
+            {@const mins = heatMinutes(row, h)}
+            <span
+              class="heat-cell"
+              style={heatStyle(mins)}
+              title="{label} {pad2(h)}:00 — {formatMinutes(mins, t)}"
+            ></span>
+          {/each}
+        {/each}
+        <span class="heat-label"></span>
+        {#each HOURS as h (h)}
+          <span class="heat-hour">{h % 6 === 0 ? pad2(h) : ""}</span>
+        {/each}
+      </div>
+    {/if}
+  </section>
+
+  <section class="card panel">
+    <div class="panel-head">
+      <h3 class="section-title">{t("Разбор от ИИ")}</h3>
+      {#if settings && settings.ai_provider !== "none"}
+        <div class="ai-controls">
+          <div class="seg">
+            <button class:active={aiKind === "day"} onclick={() => aiKind = "day"}>{t("За день")}</button>
+            <button class:active={aiKind === "week"} onclick={() => aiKind = "week"}>{t("За неделю")}</button>
+            <button class:active={aiKind === "insight"} onclick={() => aiKind = "insight"}>{t("Общий")}</button>
+          </div>
+          <button onclick={refreshAi} disabled={aiPending !== null}>
+            {aiPending !== null ? t("Думаю…") : aiTexts[aiKind].result ? t("Обновить") : t("Получить разбор")}
+          </button>
+        </div>
+      {/if}
+    </div>
+
+    {#if settings && settings.ai_provider === "none"}
+      <p class="ai-text muted">{t("ИИ отключён — включите провайдера в Настройках, чтобы получать разбор.")}</p>
+    {:else if aiTexts[aiKind].error}
+      <p class="ai-text ai-error">{tErr(aiTexts[aiKind].error ?? "")}</p>
+    {:else if aiTexts[aiKind].result}
+      <p class="ai-text">{aiTexts[aiKind].result}</p>
+    {:else}
+      <p class="ai-text muted">
+        {aiKind === "insight"
+          ? t("Короткий разбор вашей продуктивности.")
+          : t("Что сделано за период и сколько времени было активным.")}
+      </p>
+    {/if}
+  </section>
 </div>
 
 <svelte:window onkeydown={handleKeydown} />
@@ -869,7 +777,7 @@
 {#if calPopup}
   <div role="dialog" aria-modal="true" class="overlay backdrop" onclick={(e) => { if (e.target === e.currentTarget) calPopup = null; }}>
     <div class="modal dialog cal-popup">
-      <h2 class="dialog-title">{fmtDay(calPopup.date)} — {calPopup.count > 0 ? t("выполнено: {n}", { n: calPopup.count }) : t("пусто")}</h2>
+      <h2 class="dialog-title">{fmtDay(calPopup.date)}: {calPopup.count > 0 ? t("выполнено: {n}", { n: calPopup.count }) : t("пусто")}</h2>
       {#if calPopup.completions.length === 0}
         <div class="empty">{t("Нет выполненных задач в этот день")}</div>
       {:else}
@@ -898,54 +806,153 @@
   .dash {
     max-width: 1200px;
     margin: 0 auto;
+    /* An empty square in both heatmaps: visible on the card, yet fainter than the
+       lowest filled level. */
+    --cell-empty: color-mix(in srgb, var(--bg-hover) 60%, var(--bg-card));
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
   }
 
-  .grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-  }
+  .page-title { font-size: 24px; }
 
   .tiles {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 12px;
-    margin-bottom: 12px;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 20px;
+    padding: 20px;
+  }
+
+  .tile-n {
+    font-size: 28px;
+    font-weight: 500;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tile-l {
+    font-size: 13px;
+    color: var(--text-secondary);
   }
 
   .panel {
-    padding: 14px 16px;
+    padding: 20px;
     min-width: 0;
   }
 
-  .panel.wide {
-    grid-column: 1 / -1;
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 28px;
+    margin-bottom: 12px;
   }
 
-  /* A half-width panel with nothing beside it stretches across instead of leaving
-     a hole.
-     The case: an odd number of narrow panels followed by a wide one. The wide
-     panel cannot share a row, so the last narrow one is left alone with the whole
-     right half empty — measured with "Резюме" sitting there down to the next wide
-     panel. The count is not fixed either: goals, project time, apps and sites are
-     conditional, so which panel lands last depends on the data.
+  .panel-head .section-title { margin: 0; }
 
-     grid-auto-flow: dense was tried first and does nothing here — it back-fills a
-     hole with a LATER item that fits, and every later panel is wide. Marking the
-     panel itself is the only thing that works.
-
-     :has() rather than a count in the markup: the panels come from several
-     independent {#if} blocks, and counting in Svelte would mean duplicating every
-     one of those conditions. */
-  .grid > .panel:not(.wide):has(+ .panel.wide) {
-    grid-column: 1 / -1;
+  .note {
+    font-size: 12px;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
   }
 
-  @media (max-width: 720px) {
-    .grid { grid-template-columns: 1fr; }
-    /* Two-up rather than one: the tiles are short, and stacking all three would
-       push the panels below the fold on a narrow window. */
+  .panel .empty { padding: 20px 0; }
+
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(0, 4fr) minmax(0, 3fr);
+    gap: 20px;
+  }
+
+  /* An odd panel out has nobody to share its row with. */
+  .grid > .panel:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
+  @media (max-width: 900px) {
+    .grid { grid-template-columns: minmax(0, 1fr); }
     .tiles { grid-template-columns: 1fr 1fr; }
+  }
+
+  /* Activity by day */
+  .chart {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 12px;
+    row-gap: 8px;
+    /* Room for the top axis label, centred on the first gridline. */
+    padding-top: 8px;
+  }
+
+  .axis {
+    position: relative;
+    /* The labels are positioned, so they give the column no width of their own. */
+    width: 48px;
+  }
+
+  .axis span {
+    position: absolute;
+    right: 0;
+    transform: translateY(-50%);
+    white-space: nowrap;
+  }
+
+  .axis,
+  .chart-dates {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .plot {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(30, minmax(0, 1fr));
+    height: 200px;
+  }
+
+  .gridline {
+    position: absolute;
+    left: 0;
+    right: 0;
+    border-top: 1px solid var(--border);
+  }
+
+  /* The whole column answers to the pointer, not just the bar: a short day would
+     otherwise be a two-pixel target. */
+  .day {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    padding: 0 2px;
+  }
+
+  .day-bar {
+    width: 100%;
+    min-height: 2px;
+    border-radius: 3px 3px 0 0;
+    background: color-mix(in srgb, var(--text-secondary) 60%, var(--bg-card));
+    transition: background-color 120ms ease;
+  }
+
+  .day:hover .day-bar { background: var(--text-secondary); }
+  .day.today .day-bar { background: var(--time); }
+
+  .chart-dates {
+    grid-column: 2;
+    display: grid;
+    grid-template-columns: repeat(30, minmax(0, 1fr));
+  }
+
+  .chart-dates span {
+    grid-row: 1;
+    white-space: nowrap;
+    padding-left: 2px;
+  }
+
+  .chart-dates .today {
+    justify-self: end;
+    padding: 0 2px 0 0;
+    color: var(--time);
   }
 
   /* The year in squares: columns are weeks, rows run Monday to Sunday */
@@ -1002,8 +1009,8 @@
   }
 
   .cal-month.on {
-    color: var(--accent);
-    font-weight: 650;
+    color: var(--text-primary);
+    font-weight: 500;
   }
 
   /* The columns are sized by the grid, not by arithmetic in a custom property.
@@ -1062,7 +1069,7 @@
     min-width: 0;
     aspect-ratio: 1;
     border-radius: 2px;
-    background: var(--bg-secondary);
+    background: var(--cell-empty);
     border: none;
     padding: 0;
     cursor: pointer;
@@ -1093,6 +1100,9 @@
 
   .cal-cell.lead { background: transparent; }
 
+  /* An inner ring, so the fill still shows the day's count. */
+  .cal-cell.today { box-shadow: inset 0 0 0 2px var(--time); }
+
   .cal-tip {
     /* fixed, not absolute: the element is rendered at the top level so it can
        overhang the panel instead of forcing .cal-wrap to scroll. */
@@ -1113,7 +1123,7 @@
     pointer-events: none;
   }
 
-  .cal-tip-head { font-weight: 600; }
+  .cal-tip-head { font-weight: 500; }
 
   .cal-tip-item {
     color: var(--text-secondary);
@@ -1125,8 +1135,8 @@
   /* The hour-by-weekday heatmap */
   .heat {
     display: grid;
-    grid-template-columns: 24px repeat(24, 1fr);
-    gap: 2px;
+    grid-template-columns: 24px repeat(24, minmax(0, 1fr));
+    gap: 3px;
     align-items: center;
   }
 
@@ -1136,250 +1146,153 @@
   }
 
   .heat-cell {
-    aspect-ratio: 1 / 1;
-    min-width: 0;
-    border-radius: 2px;
-    background: var(--bg-secondary);
+    height: 18px;
+    border-radius: 3px;
+    background: var(--cell-empty);
   }
 
   .heat-hour {
-    font-size: 9px;
+    font-family: var(--font-mono);
+    font-size: 11px;
     color: var(--text-secondary);
-    text-align: left;
+    white-space: nowrap;
   }
 
-  .donut-row {
-    display: flex;
-    align-items: center;
-    gap: 18px;
-  }
-
-  .donut-total {
-    font-size: 22px;
-    font-weight: 600;
-    fill: var(--text-primary);
-  }
-
-  .donut-caption {
-    font-size: 10px;
-    fill: var(--text-secondary);
-  }
-
-  .legend {
+  .rows,
+  .goals,
+  .app-cats {
     list-style: none;
     margin: 0;
     padding: 0;
+  }
+
+  .rows,
+  .goals {
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    font-size: 13px;
+    gap: 12px;
   }
 
-  .legend li {
-    display: flex;
+  .goals { gap: 16px; }
+
+  .bar-row {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 5fr) minmax(88px, auto);
     align-items: center;
-    gap: 8px;
-  }
-
-  .swatch {
-    width: 11px;
-    height: 11px;
-    border-radius: 3px;
-    flex-shrink: 0;
-  }
-
-  .ratio-row { margin-bottom: 12px; }
-  .ratio-row:last-child { margin-bottom: 0; }
-
-  .ratio-head {
-    display: flex;
-    justify-content: space-between;
+    gap: 12px;
     font-size: 13px;
-    margin-bottom: 4px;
+  }
+
+  .bar-name,
+  .goal-name,
+  .stat-rows dt {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bar-val,
+  .num,
+  .stat-rows dd {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .bar-val {
+    text-align: right;
+    color: var(--text-secondary);
   }
 
   .track {
-    background: var(--bg-secondary);
-    border-radius: 3px;
-    height: 7px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--bg-hover);
     overflow: hidden;
   }
 
-  .track.tall { height: 14px; flex: 1; }
-
   .fill {
     height: 100%;
-    background: var(--accent);
-    border-radius: 3px;
+    border-radius: 2px;
+    background: var(--text-secondary);
   }
 
+  /* A minute next to nine hours rounds to nothing; it still happened. */
+  .fill:not(.goal) { min-width: 4px; }
+  .fill.goal { background: var(--accent); }
   .fill.done { background: var(--success); }
 
-  .goals {
-    list-style: none;
-    padding: 0;
-    margin: 0;
+  .app-cats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+  }
+
+  .goal-item {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
   }
 
   .goal-head {
     display: flex;
     justify-content: space-between;
     align-items: baseline;
+    gap: 12px;
     font-size: 13px;
-    margin-bottom: 4px;
+    font-weight: 500;
   }
 
-  .goal-name { font-weight: 600; }
-
-  .goal-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 3px;
-  }
-
-  .goal-metric {
-    font-size: 11px;
-    color: var(--text-secondary);
-    width: 48px;
+  .goal-head .note {
+    font-weight: 400;
     flex-shrink: 0;
   }
 
-  .goal-row .track { flex: 1; }
+  /* A fixed value column keeps the two bars of one project the same length. */
+  .goal-item .bar-row { grid-template-columns: minmax(0, 2fr) minmax(0, 5fr) 152px; }
+  .goal-item .bar-name { color: var(--text-secondary); }
 
-  .goal-val {
-    font-size: 11px;
-    min-width: 52px;
-    /* min-width (not width) already lets this grow past 52px for the hour form,
-       but nowrap keeps "4 ч 32 мин" on one line if the row ever runs short. */
-    white-space: nowrap;
-    text-align: right;
-    flex-shrink: 0;
-  }
-
-  /* Label/value rows that fill their panel: a dotted rule carries the eye across
-     the gap, so a wide container reads as deliberate rather than as a layout that
-     ran out of content. */
   .stat-rows {
     margin: 0;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-  }
-
-  .stat-row {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    font-size: 12px;
-  }
-
-  .stat-row dt {
-    color: var(--text-secondary);
-    flex-shrink: 0;
-  }
-
-  /* The leader: an empty flex-1 element with a bottom border. */
-  .stat-row::before {
-    content: "";
-    order: 1;
-    flex: 1;
-    border-bottom: 1px dotted var(--border);
-    transform: translateY(-3px);
-  }
-
-  .stat-row dd {
-    order: 2;
-    margin: 0;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    flex-shrink: 0;
-  }
-
-  .ai-row {
-    display: flex;
-    align-items: flex-start;
     gap: 12px;
   }
 
-  .apps-head {
+  .stat-rows > div {
     display: flex;
     justify-content: space-between;
-    align-items: center;
-    margin-bottom: 10px;
+    align-items: baseline;
+    gap: 12px;
+    font-size: 13px;
   }
 
-  .apps-cols {
-    display: flex;
-    gap: 24px;
-    align-items: flex-start;
-  }
+  .stat-rows dt { color: var(--text-secondary); }
+  .stat-rows dd { margin: 0; }
 
-  /* .active-toggle is gone: the apps period now uses the shared .seg.
-     .btn-group stays, because below it sit the AI summary buttons, and those
-     are not a switch — they trigger an action rather than select a state. */
-  .btn-group {
+  .ai-controls {
     display: flex;
-    gap: 6px;
-    flex-shrink: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 12px;
   }
 
   .ai-text {
-    font-size: 13px;
-    line-height: 1.55;
-    padding-top: 4px;
+    max-width: 720px;
+    margin: 0;
+    font-size: 14px;
+    line-height: 1.6;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    user-select: text;
   }
 
-  .rows {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-
-  .bar-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 12px;
-  }
-
-  .activity-more {
-    margin-top: 8px;
-    color: var(--text-secondary);
-  }
-
-  .bar-date {
-    width: 78px;
-    color: var(--text-secondary);
-    flex-shrink: 0;
-  }
-
-  .bar-val {
-    /* Wide enough for "12 ч 34 мин" and non-wrapping. At the old 52px, sized for
-       a bare "384 мин", the hour form broke onto a second line and pushed the
-       rows out of alignment. */
-    width: 76px;
-    white-space: nowrap;
-    text-align: right;
-    color: var(--text-secondary);
-  }
-
-  .dots {
-    display: flex;
-    gap: 3px;
-    flex-wrap: wrap;
-  }
-
-  .dot {
-    width: 12px;
-    height: 12px;
-    background: var(--accent);
-    border-radius: 3px;
-    display: inline-block;
-  }
+  .ai-text.muted { font-size: 13px; }
+  .ai-error { color: var(--danger); }
 
   .backdrop {
     align-items: center;
@@ -1388,21 +1301,23 @@
 
   .dialog {
     width: 100%;
-    padding: 18px 20px;
+    padding: 24px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 16px;
   }
 
   .dialog-title {
     margin: 0;
-    font-size: 15px;
-    font-weight: 700;
+    font-size: 18px;
+    font-weight: 500;
   }
 
   .actions {
     display: flex;
     justify-content: flex-end;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
   }
 
   .cal-popup {
@@ -1432,6 +1347,6 @@
   }
 
   .cal-popup-item:hover {
-    background: var(--bg-secondary);
+    background: var(--bg-hover);
   }
 </style>

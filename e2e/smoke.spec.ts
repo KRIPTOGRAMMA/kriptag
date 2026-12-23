@@ -2518,7 +2518,7 @@ test("цель проекта: прогресс в заголовке групп
   await expect(page.getByText("Цели проектов")).toBeVisible();
   const goalCard = page.locator(".goal-item", { hasText: "Спорт" });
   await expect(goalCard).toBeVisible();
-  await expect(goalCard.locator(".goal-val")).toHaveText("1/1");
+  await expect(goalCard.locator(".goal-val")).toHaveText("1 из 1");
 });
 
 // v0.9.32: язык интерфейса. Единственный тест, работающий с английским —
@@ -2822,45 +2822,73 @@ test("дашборд: годовой календарь — квадрат се�
 // и месяц — непонятно. Подписи дней стоят в отдельной колонке-жёлобе слева, и
 // проверять надо именно то, что жёлоб не сдвинул сетку: месяцы должны остаться
 // над своими квадратами, а сами квадраты — не заезжать в колонку с подписями.
-// Сетка дашборда двухколоночная, а часть панелей условная (цели, время по
-// проектам, приложения, сайты). При нечётном числе узких панелей последняя
-// оставалась одна в левой колонке, и справа зияла дыра до следующей широкой
-// панели — ровно это было видно на скриншоте под «Резюме».
-test("дашборд: последняя узкая панель не оставляет дыру справа", async ({ page }) => {
-  const now = new Date().toISOString();
-  // Только выполненные задачи: условные панели (проекты, приложения) не
-  // отрисуются, и «Резюме» окажется последней узкой — тот самый случай.
-  const tasks = Array.from({ length: 6 }, (_, i) => ({
-    id: `t${i}`, title: `t${i}`, status: "Done", priority: "Medium",
-    category: "Work", tags: [], hidden: true, subtasks: [],
-    created_at: now, updated_at: now, completed_at: now,
-  }));
-  await seedDb(page, { notes: [], tasks, settings: { onboarding_complete: true } });
+// Сетка дашборда двухколоночная, а часть панелей условная, поэтому их число
+// зависит от данных. При нечётном последняя обязана занять всю строку, при чётном
+// обязана остаться половинкой, иначе дыра появится рядом с предпоследней.
+for (const [name, sites, count] of [["чётное", [], 2], ["нечётное", [{ domain: "docs.rs", minutes: 12 }], 3]] as const) {
+  test(`дашборд: ${name} число узких панелей не оставляет дыру справа`, async ({ page }) => {
+    await seedDb(page, { notes: [], tasks: [], domainUsage: sites, settings: { onboarding_complete: true } });
+    await withMock(page);
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.goto("/");
+    await page.getByRole("button", { name: "Дашборд" }).click();
+    await expect(page.locator(".grid > .panel")).toHaveCount(count);
+
+    const holes = await page.evaluate(() => {
+      const grid = document.querySelector(".grid") as HTMLElement;
+      const edge = grid.getBoundingClientRect().right;
+      const rows = new Map<number, number>();
+      for (const p of grid.children) {
+        const r = p.getBoundingClientRect();
+        rows.set(Math.round(r.top), Math.max(rows.get(Math.round(r.top)) ?? 0, r.right));
+      }
+      return [...rows.values()].filter(right => right < edge - 1).length;
+    });
+    expect(holes, "строка не доходит до правого края").toBe(0);
+  });
+}
+
+// Переключатель периода живёт внутри панели, поэтому пустое «Сегодня» не должно
+// прятать её целиком: вместе с ней пропадал и путь к данным за неделю.
+test("дашборд: пустой сегодняшний день не прячет приложения за неделю", async ({ page }) => {
+  await seedDb(page, { tasks: [], notes: [], appUsageWeek: [{ app: "firefox", minutes: 90 }], settings: { onboarding_complete: true } });
   await withMock(page);
-  await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto("/");
   await page.getByRole("button", { name: "Дашборд" }).click();
-  await page.locator(".grid .panel").first().waitFor();
+  const panel = page.locator(".grid > .panel", { hasText: "Приложения" });
+  await expect(panel).toContainText("Нет данных");
+  await panel.getByRole("button", { name: "Неделя" }).click();
+  await expect(panel).toContainText("firefox");
+});
 
-  const holes = await page.evaluate(() => {
-    const grid = document.querySelector(".grid") as HTMLElement;
-    const gw = grid.getBoundingClientRect().width;
-    const panels = [...grid.children] as HTMLElement[];
-    const out: string[] = [];
-    for (let i = 0; i < panels.length; i++) {
-      const p = panels[i];
-      const next = panels[i + 1];
-      const r = p.getBoundingClientRect();
-      const half = r.width < gw * 0.9;
-      // Узкая панель, за которой идёт широкая (или ничего), обязана растянуться:
-      // делить строку ей не с кем.
-      const alone = half && (!next || next.classList.contains("wide"));
-      if (alone) out.push(p.querySelector(".section-title")?.textContent?.trim() ?? "?");
-    }
-    return out;
-  });
+test("дашборд: график показывает 30 дней, наведение выводит точное значение", async ({ page }) => {
+  const now = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  const today = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+  await seedDb(page, { tasks: [], notes: [], activityByDay: [{ date: today, minutes: 125 }], settings: { onboarding_complete: true } });
+  await withMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Дашборд" }).click();
+  await expect(page.locator(".plot .day")).toHaveCount(30);
+  await expect(page.locator(".day-bar")).toHaveCount(1);
+  await page.locator(".day.today").hover();
+  await expect(page.locator(".panel-head").first()).toContainText("2 ч 5 мин");
+});
 
-  expect(holes, "узкая панель осталась одна в строке — справа пустое место").toEqual([]);
+test("дашборд: разбор ИИ хранит текст каждого периода отдельно", async ({ page }) => {
+  await seedDb(page, { tasks: [], notes: [], settings: { onboarding_complete: true, ai_provider: "local" } });
+  await withMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Дашборд" }).click();
+  const panel = page.locator(".panel", { hasText: "Разбор от ИИ" });
+  await panel.getByRole("button", { name: "Получить разбор" }).click();
+  await expect(panel).toContainText("Итог: day");
+  await panel.getByRole("button", { name: "За неделю" }).click();
+  await expect(panel).not.toContainText("Итог: day");
+  await panel.getByRole("button", { name: "Получить разбор" }).click();
+  await expect(panel).toContainText("Итог: week");
+  await panel.getByRole("button", { name: "За день" }).click();
+  await expect(panel).toContainText("Итог: day");
 });
 
 test("дашборд: у года есть подписи дней и месяцев, сетка не съезжает", async ({ page }) => {
@@ -6697,7 +6725,7 @@ test("язык: посевные категории и статусы перев
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
 
-  // Дашборд: легенда пончика «Выполнено по категориям»
+  // Дашборд: «Выполнено по категориям»
   await page.getByRole("button", { name: /^Dashboard$/ }).click();
   const donut = page.locator(".legend").first();
   await expect(donut).toContainText("Work");

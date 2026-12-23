@@ -48,8 +48,6 @@ export const EN: Record<string, string> = {
   // Deliberately separate from "Свернуть": that one is the titlebar's minimise
   // button, and the dictionary is keyed by the Russian text, so collapsing a list
   // cannot borrow it without mistranslating one of the two.
-  "Свернуть список": "Collapse",
-  "Показать все ({n})": "Show all ({n})",
   "Свернуть": "Minimize",
   "Развернуть": "Maximize",
   "Добавить": "Add",
@@ -103,15 +101,11 @@ export const EN: Record<string, string> = {
 
   // --- Dashboard ---
   "Активное время": "Active time",
-  "Активность по дням (мин)": "Activity by day (min)",
-  "Активность по часам (8 недель)": "Activity by hour (8 weeks)",
   "Выполнено по категориям": "Completed by category",
   "Выполненные задачи за год": "Tasks completed this year",
   "Приложения": "Apps",
   "Сайты": "Sites",
-  "Время по проектам (7 дней)": "Time by project (7 days)",
   "Время всего": "Total time",
-  "за неделю": "this week",
 
   // --- Tasks ---
   "Активные": "Active",
@@ -308,22 +302,10 @@ export const EN: Record<string, string> = {
   "сегодня": "today",
 
   // --- Dashboard ---
-  "ИИ-инсайт": "AI insight",
-  "ИИ отключён — включите провайдера в Настройках, чтобы получать инсайты.":
-    "AI is off — enable a provider in Settings to get insights.",
-  "ИИ отключён — резюме недоступно.": "AI is off — summary unavailable.",
-  "Нажмите «Обновить», чтобы получить короткий разбор вашей продуктивности.":
-    "Press “Refresh” to get a short breakdown of your productivity.",
-  "Резюме": "Summary",
-  "Резюме дня или недели: что сделано и сколько времени было активным.":
-    "Summary of the day or week: what got done and how much time was active.",
-  "Выполненные задачи по категориям": "Completed tasks by category",
   "Нет выполненных задач": "No completed tasks",
   "Нет выполненных задач в этот день": "No tasks completed on this day",
   "Нет данных": "No data",
-  "нет данных": "no data",
   "День": "Day",
-  "{pct}% актив · {dur}": "{pct}% active · {dur}",
   "{n} дн.": "{n} d",
   "Категории — по правилам «класс окна → категория» в Настройках → Мониторинг.":
     "Categories follow the “window class → category” rules in Settings → Monitoring.",
@@ -331,13 +313,8 @@ export const EN: Record<string, string> = {
   "Минуты — по трекингу задач проекта за период.":
     "Minutes come from tracking the project’s tasks over the period.",
   "Помодоро": "Pomodoro",
-  "стрик задач": "task streak",
-  "стрик помидоров": "pomodoro streak",
-  "всего": "total",
   "дней": "days",
-  "задачи": "tasks",
   "минут": "minutes",
-  "минуты": "minutes",
   "часов": "hours",
   "недель": "weeks",
 
@@ -641,7 +618,6 @@ export const EN: Record<string, string> = {
   "Начать трекинг": "Start tracking",
   "Начните вводить запрос": "Start typing a query",
   "нед.": "w",
-  "неделя": "week",
   "Не удалось создать задачу": "Could not create the task",
   "Не удалось создать заметку": "Could not create the note",
   "Не удалось сохранить": "Could not save",
@@ -925,4 +901,24 @@ export const EN: Record<string, string> = {
   "Без связей": "No links",
   "Двойной щелчок открывает заметку, узлы можно двигать": "Double-click opens a note, nodes can be dragged",
   "Нет заметок": "No notes",
+
+  // The Dashboard, after the redesign
+  "Выполнено сегодня": "Done today",
+  "Активное время, {pct}%": "Active time, {pct}%",
+  "Активность по дням": "Activity by day",
+  "{dur} за неделю, {pct}% активного времени": "{dur} this week, {pct}% active",
+  "За месяц": "This month",
+  "Время": "Time",
+  "Задачи без перерыва": "Task streak",
+  "Помидоры без перерыва": "Pomodoro streak",
+  "Время по проектам": "Time by project",
+  "Щелчок по дню открывает список": "Click a day to see its tasks",
+  "Активность по часам": "Activity by hour",
+  "За 8 недель": "Last 8 weeks",
+  "Разбор от ИИ": "AI review",
+  "Общий": "Overall",
+  "Получить разбор": "Get a review",
+  "ИИ отключён — включите провайдера в Настройках, чтобы получать разбор.": "AI is off. Choose a provider in Settings to get a review.",
+  "Короткий разбор вашей продуктивности.": "A short review of your productivity.",
+  "Что сделано за период и сколько времени было активным.": "What got done in the period and how much of the time was active.",
 };
