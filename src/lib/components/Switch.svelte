@@ -75,6 +75,9 @@
     background: var(--bg-secondary);
     border: 1px solid var(--border);
     transition: background 160ms ease, border-color 160ms ease;
+    /* It lies over the input. Inside a <label> the click still got through; without
+       one the switch did nothing. */
+    pointer-events: none;
   }
 
   .knob {

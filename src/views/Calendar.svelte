@@ -12,6 +12,8 @@
   // `t` is taken in this file by the task variable in {#each}, so the translation
   // helper is imported as `tr` — renaming the loops for a function's sake is worse.
   import { t as tr, tErr, i18n } from "../lib/i18n.svelte";
+  import { categoryStore } from "../lib/stores/categories.svelte";
+  import { weekRange } from "../lib/taskDates";
   import { localDateKey, hhmm, hhmmFromMins, pad2, localeTag } from "../lib/datetime";
 
   // A task opens right here rather than by switching to the Tasks screen: in the
@@ -19,9 +21,13 @@
   // a single task broke that.
   let openTaskId = $state<string | null>(null);
 
-  const today = new Date();
-  let year = $state(today.getFullYear());
-  let month = $state(today.getMonth()); // 0-11
+  // Ticks once a minute: it moves the current-time line, and carries "today" over
+  // midnight in a window that stays open for days.
+  let now = $state(new Date());
+  const todayKey = $derived(localDateKey(now));
+
+  let year = $state(new Date().getFullYear());
+  let month = $state(new Date().getMonth()); // 0-11
   let viewMode = $state<"month" | "week">("month");
 
   // The AI planner: proposed blocks (ghosts in the grid) before "Apply"
@@ -47,6 +53,8 @@
   onMount(() => {
     taskStore.load();
     routineStore.load();
+    categoryStore.load();
+    const clock = setInterval(() => now = new Date(), 60_000);
     // Capability detection: with AI turned off the planner is simply hidden
     api.getSettings().then(s => aiEnabled = s.ai_provider !== "none").catch(() => {});
     const unlisteners: UnlistenFn[] = [];
@@ -57,10 +65,12 @@
         proposed = e.payload.error ? null : e.payload.blocks;
       }));
     })();
-    return () => unlisteners.forEach(u => u());
+    return () => { clearInterval(clock); unlisteners.forEach(u => u()); };
   });
 
   async function planDay() {
+    // The plan is always for today, so today has to be on screen to show it.
+    weekAnchor = new Date();
     planning = true;
     planError = null;
     proposed = null;
@@ -149,7 +159,6 @@
     const first = new Date(year, month, 1);
     const lead = (first.getDay() + 6) % 7; // how many days of the previous month to show
     const start = new Date(year, month, 1 - lead);
-    const todayKey = localDateKey(new Date());
 
     const cells: DayCell[] = [];
     const d = new Date(start);
@@ -178,13 +187,14 @@
   }
 
   function goToday() {
-    year = today.getFullYear();
-    month = today.getMonth();
+    now = new Date();
+    year = now.getFullYear();
+    month = now.getMonth();
     weekAnchor = new Date();
   }
 
   // ===== Week: time blocking =====
-  const HOUR_H = 44; // px per hour
+  const HOUR_H = 48; // px per hour
   const SNAP_MIN = 15;
 
   let weekAnchor = $state(new Date());
@@ -196,7 +206,6 @@
 
   const weekDays = $derived.by(() => {
     const start = mondayOf(weekAnchor);
-    const todayKey = localDateKey(new Date());
     return Array.from({ length: 7 }, (_, i) => {
       const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
       const key = localDateKey(d);
@@ -204,11 +213,7 @@
     });
   });
 
-  const weekLabel = $derived.by(() => {
-    const start = mondayOf(weekAnchor);
-    const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
-    return `${start.getDate()} ${MONTHS[start.getMonth()].slice(0, 3).toLowerCase()} — ${end.getDate()} ${MONTHS[end.getMonth()].slice(0, 3).toLowerCase()} ${end.getFullYear()}`;
-  });
+  const weekLabel = $derived(weekRange(weekDays[0].date, weekDays[6].date, now, i18n.lang));
 
   // An in-progress block resize: a live preview without saving on every pixel
   let resizing: { id: string; mins: number } | null = $state(null);
@@ -284,6 +289,12 @@
     const d = new Date(t.scheduled_at!);
     return ((d.getHours() * 60 + d.getMinutes()) / 60) * HOUR_H;
   }
+
+  // Too short for the time under the title; the tooltip still has it.
+  const isShort = (mins: number) => mins < 60;
+  const blockHeight = (mins: number) => Math.max((mins / 60) * HOUR_H, 18);
+
+  const nowTop = $derived(((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR_H);
 
   function blockLabel(t: Task): string {
     const start = new Date(t.scheduled_at!);
@@ -365,11 +376,13 @@
 
   function chipClass(t: Task): string {
     if (t.status === "Done" || t.status === "Archived") return "done";
-    if (t.deadline && new Date(t.deadline) < new Date()) return "overdue";
+    if (t.deadline && new Date(t.deadline) < now) return "overdue";
     return "";
   }
 
   const MAX_CHIPS = 3;
+  // The one day showing all of its tasks instead of the first few
+  let expandedDay = $state<string | null>(null);
 
   // Clicking a day creates a task with a deadline on it (the cell's key).
   let createFor = $state<string | null>(null);
@@ -381,150 +394,158 @@
 
 <div class="cal">
   <div class="page-head">
-    <h2 class="page-title">{tr("Календарь")}</h2>
-    <div class="seg mode-toggle">
-      <button class:active={viewMode === "month"} onclick={() => viewMode = "month"}>{tr("Месяц")}</button>
-      <button class:active={viewMode === "week"} onclick={() => viewMode = "week"}>{tr("Неделя")}</button>
+    <h1 class="page-title">{viewMode === "week" ? weekLabel : `${MONTHS[month]} ${year}`}</h1>
+    <div class="nav-buttons">
+      <button class="btn-icon back" onclick={() => shiftMonth(-1)} title={viewMode === "week" ? tr("Предыдущая неделя") : tr("Предыдущий месяц")}><Icon name="chevron" size={16} /></button>
+      <button class="btn-icon" onclick={() => shiftMonth(1)} title={viewMode === "week" ? tr("Следующая неделя") : tr("Следующий месяц")}><Icon name="chevron" size={16} /></button>
+      <button onclick={goToday}>{tr("Сегодня")}</button>
     </div>
-    <span style="flex:1;"></span>
-    <button class="btn-icon" onclick={() => shiftMonth(-1)} title={viewMode === "week" ? tr("Предыдущая неделя") : tr("Предыдущий месяц")}>←</button>
-    <span class="month-label">{viewMode === "week" ? weekLabel : `${MONTHS[month]} ${year}`}</span>
-    <button class="btn-icon" onclick={() => shiftMonth(1)} title={viewMode === "week" ? tr("Следующая неделя") : tr("Следующий месяц")}>→</button>
-    <button class="btn-sm" onclick={goToday}>{tr("Сегодня")}</button>
-    {#if viewMode === "week"}
-      <button class="btn-sm" onclick={() => showRoutinesModal = true}>{tr("Рутины")}</button>
-    {/if}
+    <div class="head-right">
+      {#if viewMode === "week"}
+        <button onclick={() => showRoutinesModal = true}>{tr("Рутины")}</button>
+      {/if}
+      <div class="seg">
+        <button class:active={viewMode === "month"} onclick={() => viewMode = "month"}>{tr("Месяц")}</button>
+        <button class:active={viewMode === "week"} onclick={() => viewMode = "week"}>{tr("Неделя")}</button>
+      </div>
+    </div>
   </div>
 
   {#if viewMode === "week"}
   <div class="week-layout">
-    <div class="week-main card">
+    <div class="week-scroll" bind:this={weekScrollEl}>
+      <!-- Inside the scroller, so its columns match the grid's whatever the width
+           of the scrollbar. -->
       <div class="week-head">
-        <div class="hour-gutter-head"></div>
+        <div></div>
         {#each weekDays as d (d.key)}
           <div class="week-day-head" class:today={d.isToday}>{d.label}</div>
         {/each}
       </div>
 
-      <div class="week-scroll" bind:this={weekScrollEl}>
-        <div class="week-grid" style="height:{24 * HOUR_H}px;">
-          <div class="hour-gutter">
-            {#each Array(24) as _, h}
-              <div class="hour-mark" style="height:{HOUR_H}px;">{pad2(h)}:00</div>
-            {/each}
-          </div>
-
-          {#each weekDays as d (d.key)}
-            <div
-              class="week-col"
-              class:today={d.isToday}
-              role="list"
-              ondragover={(e) => e.preventDefault()}
-              ondrop={(e) => onDayDrop(e, d.key)}
-              style="background-size: 100% {HOUR_H}px;"
-            >
-              {#each blocksByDay.get(d.key) ?? [] as t (t.id)}
-                <div
-                  class="block"
-                  role="listitem"
-                  draggable="true"
-                  ondragstart={(e) => onBlockDragStart(e, t)}
-                  style="top:{blockTop(t)}px; height:{Math.max((blockMins(t) / 60) * HOUR_H, 18)}px;"
-                  title="{blockLabel(t)} · {t.title}"
-                >
-                  <button class="block-body" onclick={() => openTaskId = t.id}>
-                    <span class="block-time">{blockLabel(t)}</span>
-                    <span class="block-title">{t.title}</span>
-                    <!-- Idle time: shown only when there is any. Zero is not drawn —
-                         for future blocks it is zero by definition, and "0 min idle"
-                         would read as a statement of fact. -->
-                    {#if blockIdle.get(t.id)}
-                      <span class="block-idle" title={tr("Простой внутри блока по данным мониторинга")}>
-                        {tr("простой {n} мин", { n: blockIdle.get(t.id) ?? 0 })}
-                      </span>
-                    {/if}
-                  </button>
-                  <button class="block-x" title={tr("Снять блок")} onclick={(e) => { e.stopPropagation(); unschedule(t.id); }}>✕</button>
-                  <div class="resize-handle" role="presentation" onmousedown={(e) => startResize(e, t)}></div>
-                </div>
-              {/each}
-
-              {#each routinesByDay.get(d.key) ?? [] as rb, ri (ri)}
-                <div
-                  class="block routine"
-                  role="presentation"
-                  style="top:{(rb.start_mins / 60) * HOUR_H}px; height:{Math.max((rb.duration_mins / 60) * HOUR_H, 18)}px;"
-                  title="{rb.title}"
-                >
-                  <div class="block-body">
-                    <span class="block-time">{hhmmFromMins(rb.start_mins)}–{hhmmFromMins(rb.start_mins + rb.duration_mins)}</span>
-                    <span class="block-title">{rb.title}</span>
-                  </div>
-                </div>
-              {/each}
-
-              {#each proposedByDay.get(d.key) ?? [] as b (b.id)}
-                <div
-                  class="block ghost"
-                  role="listitem"
-                  style="top:{ghostTop(b)}px; height:{Math.max((b.mins / 60) * HOUR_H, 18)}px;"
-                  title="{tr('Предложение ИИ')}: {ghostLabel(b)} · {b.title}"
-                >
-                  <div class="block-body">
-                    <span class="block-time">{ghostLabel(b)}</span>
-                    <span class="block-title">{b.title}</span>
-                  </div>
-                </div>
-              {/each}
-            </div>
+      <div class="week-grid" style="height:{24 * HOUR_H}px; background-size:100% {HOUR_H}px;">
+        <div class="hour-gutter">
+          {#each Array(24) as _, h}
+            <div class="hour-mark" style="height:{HOUR_H}px;">{pad2(h)}:00</div>
           {/each}
         </div>
+
+        {#each weekDays as d (d.key)}
+          <div
+            class="week-col"
+            class:today={d.isToday}
+            role="list"
+            ondragover={(e) => e.preventDefault()}
+            ondrop={(e) => onDayDrop(e, d.key)}
+          >
+            {#if d.isToday}
+              <div class="now-line" style="top:{nowTop}px;" aria-hidden="true"></div>
+            {/if}
+
+            {#each blocksByDay.get(d.key) ?? [] as t (t.id)}
+              <div
+                class="block"
+                class:short={isShort(blockMins(t))}
+                role="listitem"
+                draggable="true"
+                ondragstart={(e) => onBlockDragStart(e, t)}
+                style="top:{blockTop(t)}px; height:{blockHeight(blockMins(t))}px; --cat:{categoryStore.color(t.category)};"
+                title="{blockLabel(t)}, {t.title}"
+              >
+                <button class="block-body" onclick={() => openTaskId = t.id}>
+                  <span class="block-title dotted">{t.title}</span>
+                  <span class="block-time">{blockLabel(t)}</span>
+                  <!-- Idle time: shown only when there is any. Zero is not drawn —
+                       for future blocks it is zero by definition, and "0 min idle"
+                       would read as a statement of fact. -->
+                  {#if blockIdle.get(t.id)}
+                    <span class="block-idle" title={tr("Простой внутри блока по данным мониторинга")}>
+                      {tr("простой {n} мин", { n: blockIdle.get(t.id) ?? 0 })}
+                    </span>
+                  {/if}
+                </button>
+                <button class="block-x" title={tr("Снять блок")} aria-label={tr("Снять блок")} onclick={(e) => { e.stopPropagation(); unschedule(t.id); }}><Icon name="x" size={12} /></button>
+                <div class="resize-handle" role="presentation" onmousedown={(e) => startResize(e, t)}></div>
+              </div>
+            {/each}
+
+            {#each routinesByDay.get(d.key) ?? [] as rb, ri (ri)}
+              <div
+                class="block routine"
+                class:short={isShort(rb.duration_mins)}
+                role="presentation"
+                style="top:{(rb.start_mins / 60) * HOUR_H}px; height:{blockHeight(rb.duration_mins)}px;"
+              >
+                <div class="block-body">
+                  <span class="block-title">{rb.title}</span>
+                  <span class="block-time">{hhmmFromMins(rb.start_mins)}–{hhmmFromMins(rb.start_mins + rb.duration_mins)}</span>
+                </div>
+              </div>
+            {/each}
+
+            {#each proposedByDay.get(d.key) ?? [] as b (b.id)}
+              <div
+                class="block ghost"
+                class:short={isShort(b.mins)}
+                role="listitem"
+                style="top:{ghostTop(b)}px; height:{blockHeight(b.mins)}px;"
+                title="{tr('Предложение ИИ')}: {ghostLabel(b)}, {b.title}"
+              >
+                <div class="block-body">
+                  <span class="block-title">{b.title}</span>
+                  <span class="block-time">{ghostLabel(b)}</span>
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/each}
       </div>
     </div>
 
-    <aside class="backlog card">
-      <div class="section-title" style="margin-bottom:8px;">{tr("Бэклог")}</div>
-
+    <aside class="backlog">
       {#if aiEnabled}
         {#if proposed}
           <div class="plan-bar">
-            <span class="plan-hint">{tr("ИИ предложил {n} блок(а) — пунктиром в сетке", { n: proposed.length })}</span>
+            <span>{tr("Предложено блоков: {n}. В сетке они пунктиром", { n: proposed.length })}</span>
             <div class="plan-actions">
-              <button class="btn-primary btn-sm" onclick={applyPlan}>{tr("Применить")}</button>
-              <button class="btn-ghost btn-sm" onclick={() => proposed = null}>{tr("Отмена")}</button>
+              <button class="btn-primary" onclick={applyPlan}>{tr("Применить")}</button>
+              <button class="btn-ghost" onclick={() => proposed = null}>{tr("Отмена")}</button>
             </div>
           </div>
         {:else}
-          <button class="btn-sm plan-btn" onclick={planDay} disabled={planning || backlog.length === 0}
+          <button class="plan-btn" onclick={planDay} disabled={planning || backlog.length === 0}
             title={tr("ИИ разложит важные задачи из бэклога по свободному времени сегодня")}>
-            {#if planning}{tr("Планирую…")}{:else}<Icon name="zap" size={12} /> {tr("Спланировать день")}{/if}
+            {#if planning}{tr("Планирую…")}{:else}<Icon name="zap" size={14} /> {tr("Спланировать день")}{/if}
           </button>
         {/if}
         {#if planError}
           <div class="plan-error">
-            {tErr(planError)}
-            <button class="btn-icon" onclick={() => planError = null}>✕</button>
+            <span>{tErr(planError)}</span>
+            <button class="btn-icon" title={tr("Закрыть")} aria-label={tr("Закрыть")} onclick={() => planError = null}><Icon name="x" size={12} /></button>
           </div>
         {/if}
       {/if}
 
+      <h2 class="section-title">{tr("Без времени")}</h2>
       {#if backlog.length === 0}
-        <p class="muted" style="font-size:12px;margin:0;">{tr("Все активные задачи уже в расписании")}</p>
+        <p class="hint">{tr("Все активные задачи уже в расписании")}</p>
       {:else}
-        {#each backlog as t (t.id)}
-          <div
-            class="backlog-item"
-            draggable="true"
-            role="listitem"
-            ondragstart={(e) => onBacklogDragStart(e, t)}
-            title={tr("Перетащите на день и время")}
-          >{t.title}</div>
-        {/each}
+        <div class="backlog-list" role="list">
+          {#each backlog as t (t.id)}
+            <div
+              class="backlog-item"
+              style="--cat:{categoryStore.color(t.category)};"
+              draggable="true"
+              role="listitem"
+              ondragstart={(e) => onBacklogDragStart(e, t)}
+              title={t.title}
+            ><span class="dotted">{t.title}</span></div>
+          {/each}
+        </div>
+        <p class="hint">
+          {tr("Перетащите задачу в сетку, шаг {n} минут. Нижний край блока меняет длительность", { n: SNAP_MIN })}
+        </p>
       {/if}
-      <p class="muted" style="font-size:11px;margin:10px 0 0 0;">
-        {tr("Перетащите задачу в сетку — блок встанет с шагом {n} мин.", { n: SNAP_MIN })}
-        {tr("Нижняя кромка блока тянется мышью.")}
-      </p>
     </aside>
   </div>
   {:else}
@@ -534,8 +555,9 @@
     {/each}
 
     {#each grid as cell (cell.key)}
+      {@const all = expandedDay === cell.key}
       <div
-        class="day card"
+        class="day"
         class:today={cell.isToday}
         class:out={!cell.inMonth}
         onclick={() => createFor = cell.key}
@@ -544,24 +566,25 @@
         tabindex="0"
         title={tr("Создать задачу на этот день")}
       >
-        <div class="day-num" class:today={cell.isToday}>{cell.day}</div>
-        <div class="day-tasks">
-          {#each cell.tasks.slice(0, MAX_CHIPS) as t (t.id)}
-            <button class="task-chip {chipClass(t)}" onclick={(e) => { e.stopPropagation(); openTaskId = t.id; }} title={t.title}>
-              {t.title}
-            </button>
-          {/each}
-          {#if cell.tasks.length > MAX_CHIPS}
-            <span class="more">{tr("+{n} ещё", { n: cell.tasks.length - MAX_CHIPS })}</span>
-          {/if}
-        </div>
+        <div class="day-num">{cell.day}</div>
+        {#each all ? cell.tasks : cell.tasks.slice(0, MAX_CHIPS) as t (t.id)}
+          <button
+            class="task-chip dotted {chipClass(t)}"
+            style="--cat:{categoryStore.color(t.category)};"
+            onclick={(e) => { e.stopPropagation(); openTaskId = t.id; }}
+            title={t.title}
+          ><span>{t.title}</span></button>
+        {/each}
+        {#if cell.tasks.length > MAX_CHIPS}
+          <button class="more" aria-expanded={all} onclick={(e) => { e.stopPropagation(); expandedDay = all ? null : cell.key; }}>
+            {all ? tr("Свернуть") : tr("+{n} ещё", { n: cell.tasks.length - MAX_CHIPS })}
+          </button>
+        {/if}
       </div>
     {/each}
   </div>
 
-  <p class="muted" style="font-size:12px;margin-top:10px;">
-    {tr("Задачи разложены по дате дедлайна. Красные — просроченные, зачёркнутые — выполненные. Клик по задаче открывает её, клик по дню — создаёт задачу с дедлайном на этот день.")}
-  </p>
+  <p class="hint">{tr("Задачи стоят на дне дедлайна. Щелчок по дню создаёт задачу")}</p>
   {/if}
 </div>
 
@@ -584,358 +607,412 @@
 <style>
   .page-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
-    margin-bottom: 12px;
+    gap: 8px 16px;
+    margin-bottom: 16px;
   }
 
-  .month-label {
-    min-width: 130px;
-    text-align: center;
-    font-weight: 600;
-    font-size: 13px;
+  .page-title { font-size: 24px; }
+
+  .nav-buttons,
+  .head-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
 
+  .head-right { margin-left: auto; }
+
+  .nav-buttons .btn-icon { padding: 6px; }
+  .back { transform: rotate(180deg); }
+
+  .hint {
+    margin: 16px 0 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+  }
+
+  /* A category dot in front of a title that may run to a second line: the dot
+     belongs to the first one. */
+  .dotted {
+    position: relative;
+    padding-left: 16px;
+  }
+
+  .dotted::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 4px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--cat, var(--text-secondary));
+  }
+
+  /* ===== Month ===== */
   .month-grid {
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
-    gap: 4px;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
   }
 
   .weekday {
-    text-align: center;
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: .04em;
+    padding: 0 12px 8px;
+    font-size: 12px;
     color: var(--text-secondary);
-    padding: 2px 0 4px;
   }
 
   .day {
-    min-height: 86px;
-    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
     min-width: 0;
+    min-height: 116px;
+    padding: 6px 8px 10px;
+    border-top: 1px solid var(--border);
+    border-left: 1px solid var(--border);
     cursor: pointer;
   }
 
-  .day:hover {
-    background: var(--bg-hover);
-  }
+  /* The seven weekday names come first, so the first day of a week is 7n+1. */
+  .day:nth-child(7n + 1) { border-left: none; }
+  .day:nth-last-child(-n + 7) { border-bottom: 1px solid var(--border); }
 
-  .day.today {
-    border-color: var(--accent);
-  }
-
-  .day.out {
-    opacity: 0.45;
-  }
+  .day:hover { background: color-mix(in srgb, var(--bg-hover) 50%, transparent); }
 
   .day-num {
-    font-size: 11px;
-    color: var(--text-secondary);
-    margin-bottom: 3px;
-    padding-left: 2px;
+    display: grid;
+    place-items: center;
+    min-width: 26px;
+    height: 26px;
+    font-family: var(--font-mono);
+    font-size: 12px;
   }
 
-  .day-num.today {
-    color: var(--accent);
-    font-weight: 700;
+  .day.out .day-num,
+  .day.out .task-chip { opacity: 0.55; }
+
+  .day.today .day-num {
+    border-radius: 50%;
+    background: var(--time);
+    color: var(--bg-primary);
+    font-weight: 600;
   }
 
-  .day-tasks {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+  .task-chip,
+  .more {
+    max-width: 100%;
+    border: none;
+    background: transparent;
+    font-size: 12px;
+    line-height: 16px;
+    text-align: left;
   }
 
   .task-chip {
-    display: block;
-    width: 100%;
-    text-align: left;
-    font-size: 11px;
-    padding: 2px 5px;
-    border-radius: 4px;
-    border: none;
-    white-space: nowrap;
+    margin-left: 6px;
+    padding: 0 0 0 16px;
+    color: var(--text-primary);
+  }
+
+  .task-chip span,
+  .block-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
     overflow: hidden;
-    text-overflow: ellipsis;
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
-    color: var(--accent);
+    overflow-wrap: anywhere;
   }
 
   .task-chip:hover {
-    background: color-mix(in srgb, var(--accent) 24%, transparent);
+    background: transparent;
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
 
-  .task-chip.overdue {
-    background: color-mix(in srgb, var(--danger) 14%, transparent);
-    color: var(--danger);
-  }
-
-  .task-chip.overdue:hover {
-    background: color-mix(in srgb, var(--danger) 24%, transparent);
-  }
+  .task-chip.overdue { color: var(--time); }
 
   .task-chip.done {
-    background: transparent;
-    border: 1px solid var(--border);
     color: var(--text-secondary);
     text-decoration: line-through;
-    padding: 1px 4px;
   }
 
   .more {
-    font-size: 11px;
+    margin-left: 6px;
+    padding: 0;
     color: var(--text-secondary);
-    padding-left: 5px;
+  }
+
+  .more:hover {
+    background: transparent;
+    color: var(--text-primary);
   }
 
   /* ===== Week ===== */
-  /* The look comes from the shared .seg in app.css; only the gap from the heading is set here. */
-  .mode-toggle {
-    margin-left: 12px;
-  }
-
   .week-layout {
     display: flex;
-    gap: 12px;
+    gap: 24px;
     align-items: flex-start;
   }
 
-  .week-main {
+  .week-scroll {
     flex: 1;
     min-width: 0;
-    padding: 0;
-    overflow: hidden;
+    max-height: calc(100vh - 128px);
+    overflow-y: auto;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .week-head,
+  .week-grid {
+    display: grid;
+    grid-template-columns: 48px repeat(7, minmax(0, 1fr));
   }
 
   .week-head {
-    display: grid;
-    grid-template-columns: 48px repeat(7, 1fr);
+    position: sticky;
+    top: 0;
+    z-index: 4;
+    background: var(--bg-primary);
     border-bottom: 1px solid var(--border);
   }
 
   .week-day-head {
+    padding: 4px 0 8px;
     text-align: center;
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: .04em;
+    font-size: 12px;
     color: var(--text-secondary);
-    padding: 6px 0;
+    white-space: nowrap;
   }
 
   .week-day-head.today {
-    color: var(--accent);
-    font-weight: 700;
+    color: var(--time);
+    font-weight: 500;
   }
 
-  .week-scroll {
-    max-height: calc(100vh - 190px);
-    overflow-y: auto;
-  }
-
+  /* Hour lines, one per tile; the tile's height comes from HOUR_H. */
   .week-grid {
-    display: grid;
-    grid-template-columns: 48px repeat(7, 1fr);
-  }
-
-  .hour-gutter {
-    border-right: 1px solid var(--border);
+    background-image: linear-gradient(to bottom, var(--border) 1px, transparent 1px);
   }
 
   .hour-mark {
-    font-size: 10px;
-    color: var(--text-secondary);
-    text-align: right;
-    padding-right: 6px;
     box-sizing: border-box;
-    border-top: 1px solid transparent;
-    transform: translateY(-6px);
+    padding-top: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-secondary);
   }
 
   .week-col {
     position: relative;
-    border-right: 1px solid var(--border);
-    background-image: linear-gradient(to bottom, var(--border) 1px, transparent 1px);
+    border-left: 1px solid var(--border);
   }
 
-  .week-col:last-child {
-    border-right: none;
-  }
-
-  .week-col.today {
-    background-color: color-mix(in srgb, var(--accent) 4%, transparent);
+  .now-line {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 2px;
+    margin-top: -1px;
+    background: var(--time);
+    /* Above the blocks, or it would vanish during the very block it is in. */
+    z-index: 3;
+    pointer-events: none;
   }
 
   .block {
     position: absolute;
     left: 2px;
     right: 2px;
-    background: color-mix(in srgb, var(--accent) 16%, var(--bg-primary));
-    border-left: 3px solid var(--accent);
-    border-radius: 4px;
-    overflow: hidden;
     display: flex;
     flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-hover);
     cursor: grab;
     z-index: 1;
   }
 
   .block:hover {
-    background: color-mix(in srgb, var(--accent) 26%, var(--bg-primary));
+    border-color: var(--text-secondary);
     z-index: 2;
   }
 
-  /* An AI proposal: a translucent dashed "ghost" until it is confirmed */
-  /* A routine: a translucent block with no interactivity */
+  /* A routine is background: it repeats, and nothing can be done to it here. */
   .block.routine {
-    background: color-mix(in srgb, var(--accent) 8%, var(--bg-primary));
-    border: 1px dashed var(--accent);
-    border-left-width: 3px;
-    cursor: default;
-    opacity: 0.6;
+    background: var(--bg-primary);
     pointer-events: none;
     z-index: 0;
   }
 
-  .block.routine .block-body {
-    padding-right: 5px;
-    cursor: default;
-  }
+  .block.routine .block-title { color: var(--text-secondary); }
 
-  .block.routine .block-time {
-    color: var(--text-secondary);
-  }
-
+  /* An AI proposal, until it is applied */
   .block.ghost {
-    background: color-mix(in srgb, var(--accent) 7%, var(--bg-primary));
-    border: 1.5px dashed var(--accent);
-    border-left-width: 3px;
+    background: var(--bg-primary);
+    border: 1px dashed var(--text-secondary);
     cursor: default;
-    opacity: 0.85;
-  }
-
-  .block.ghost .block-body {
-    padding-right: 5px;
-    cursor: default;
-  }
-
-  .plan-btn {
-    width: 100%;
-    margin-bottom: 10px;
-  }
-
-  .plan-bar {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 8px;
-    margin-bottom: 10px;
-    border: 1.5px dashed var(--accent);
-    border-radius: 6px;
-  }
-
-  .plan-hint {
-    font-size: 11px;
-    color: var(--text-secondary);
-  }
-
-  .plan-actions {
-    display: flex;
-    gap: 6px;
-  }
-
-  .plan-error {
-    display: flex;
-    align-items: flex-start;
-    gap: 4px;
-    font-size: 11px;
-    color: var(--danger);
-    margin-bottom: 10px;
   }
 
   .block-body {
     flex: 1;
     min-height: 0;
-    background: transparent;
-    border: none;
-    padding: 2px 16px 2px 5px;
-    text-align: left;
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
     overflow: hidden;
-    cursor: inherit;
+    padding: 5px 6px 0;
+    border: none;
+    background: transparent;
     color: inherit;
+    text-align: left;
+    cursor: inherit;
   }
 
-  .block-time {
-    font-size: 10px;
-    color: var(--accent);
-    font-weight: 600;
-    white-space: nowrap;
-  }
+  .block-body:hover { background: transparent; }
 
   .block-title {
-    font-size: 11px;
-    line-height: 1.25;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    flex-shrink: 0;
+    font-size: 12px;
+    line-height: 16px;
   }
 
-  /* Idle time is muted because it states a fact rather than warning about
-     one. In red it would read as a reproach for stepping away from the
-     computer. */
+  .block-title.dotted { padding-left: 14px; }
+
+  .block-time,
   .block-idle {
-    font-size: 10px;
-    opacity: 0.75;
+    flex-shrink: 0;
+    font-size: 11px;
+    color: var(--text-secondary);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
+
+  .block-time { font-family: var(--font-mono); }
+
+  .block.short .block-body { padding-top: 0; }
+  .block.short .block-title { -webkit-line-clamp: 1; line-clamp: 1; }
+  .block.short .block-time,
+  .block.short .block-idle { display: none; }
 
   .block-x {
     position: absolute;
-    top: 1px;
-    right: 1px;
+    top: 2px;
+    right: 2px;
+    display: grid;
+    padding: 2px;
     border: none;
-    background: transparent;
+    border-radius: 4px;
+    background: var(--bg-hover);
     color: var(--text-secondary);
-    font-size: 10px;
-    padding: 1px 4px;
     opacity: 0;
   }
 
-  .block:hover .block-x {
-    opacity: 1;
-  }
+  .block-x:hover { color: var(--text-primary); }
+  .block:hover .block-x,
+  .block-x:focus-visible { opacity: 1; }
 
+  /* Over the block rather than under its text: a 15-minute block has room for one
+     line and nothing else. */
   .resize-handle {
-    height: 6px;
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 5px;
     cursor: ns-resize;
-    flex-shrink: 0;
   }
 
+  /* ===== Tasks without a time ===== */
+  /* Scrolls on its own: a long list must not push the grid, the drop target, out
+     of reach. */
   .backlog {
-    width: 200px;
+    width: 248px;
     flex-shrink: 0;
-    padding: 12px;
+    max-height: calc(100vh - 128px);
+    overflow-y: auto;
   }
+
+  @media (max-width: 1100px) {
+    .week-layout { gap: 16px; }
+    .backlog { width: 176px; }
+  }
+
+  /* Side by side, seven columns would be 45px each and hold two letters. */
+  @media (max-width: 900px) {
+    .week-layout { flex-direction: column; }
+    .week-scroll {
+      width: 100%;
+      max-height: calc(100vh - 380px);
+      min-height: 240px;
+    }
+    .backlog {
+      width: 100%;
+      max-height: 200px;
+    }
+  }
+
+  .backlog-list { border-top: 1px solid var(--border); }
 
   .backlog-item {
-    font-size: 12px;
-    padding: 5px 8px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    margin-bottom: 5px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
+    line-height: 18px;
     cursor: grab;
-    background: var(--bg-secondary);
+  }
+
+  .backlog-item:hover { background: var(--bg-hover); }
+  .backlog-item:active { cursor: grabbing; }
+
+  .backlog-item span {
+    display: block;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  .backlog-item:active {
-    cursor: grabbing;
+  .backlog-item .dotted::before { top: 5px; }
+
+  .plan-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    margin-bottom: 20px;
+  }
+
+  .plan-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-bottom: 20px;
+    padding: 12px;
+    border: 1px dashed var(--text-secondary);
+    border-radius: var(--radius);
+    font-size: 13px;
+  }
+
+  .plan-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .plan-error {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 4px;
+    margin-bottom: 16px;
+    font-size: 12px;
+    color: var(--danger);
   }
 </style>

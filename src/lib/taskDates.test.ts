@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { deadlineInfo, dayHeading, groupByDay, stampLabel } from "./taskDates";
+import { deadlineInfo, dayHeading, groupByDay, stampLabel, weekRange } from "./taskDates";
 
 // Wednesday, 23 December 2026, 14:00 local.
 const now = new Date(2026, 11, 23, 14, 0);
@@ -64,5 +64,16 @@ describe("stampLabel", () => {
     expect(stampLabel(at(23, 9, 5), now, "ru")).toBe("09:05");
     expect(stampLabel(at(12, 9), now, "ru")).toContain("12");
     expect(stampLabel(at(12, 9), now, "ru")).not.toContain(":");
+  });
+});
+
+describe("weekRange", () => {
+  const now = new Date(2026, 11, 23);
+  const range = (a: Date, b: Date) => weekRange(a, b, now, "ru").replace(/\s/g, " ");
+
+  it("общий месяц не повторяется, год только чужой", () => {
+    expect(range(new Date(2026, 11, 21), new Date(2026, 11, 27))).toMatch(/^21.27 декабря$/);
+    expect(range(new Date(2026, 10, 30), new Date(2026, 11, 6))).toMatch(/^30 ноября . 6 декабря$/);
+    expect(range(new Date(2026, 11, 28), new Date(2027, 0, 3))).toMatch(/2026.*2027/);
   });
 });

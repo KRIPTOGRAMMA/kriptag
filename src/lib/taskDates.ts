@@ -60,6 +60,16 @@ export function stampLabel(iso: string, now: Date, lang: Lang): string {
   return dayDiff(d, now) === 0 ? hhmm(d) : dayMonth(d, now, lang);
 }
 
+/** "21–27 декабря", "28 декабря – 3 января"; the year only when it is not the current one. */
+export function weekRange(from: Date, to: Date, now: Date, lang: Lang): string {
+  const otherYear = from.getFullYear() !== now.getFullYear() || to.getFullYear() !== now.getFullYear();
+  return new Intl.DateTimeFormat(localeTag(lang), {
+    day: "numeric",
+    month: "long",
+    ...(otherYear ? { year: "numeric" } : {}),
+  }).formatRange(from, to);
+}
+
 /** "Сегодня, 23 декабря", "Вчера, 22 декабря", "Понедельник, 21 декабря". */
 export function dayHeading(d: Date, now: Date, lang: Lang): string {
   const tag = localeTag(lang);

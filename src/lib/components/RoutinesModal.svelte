@@ -2,6 +2,7 @@
   import { routineStore } from "../stores/routines.svelte";
   import { onMount } from "svelte";
   import Icon from "./Icon.svelte";
+  import Switch from "./Switch.svelte";
 
   // `t` is taken here by a local variable, so the translation helper is imported as `tr`.
   import { t as tr, tErr as trErr } from "../i18n.svelte";
@@ -44,10 +45,24 @@
     return h * 60 + (m || 0);
   }
 
+  const canSave = $derived(editTitle.trim() !== "" && editDays.some(Boolean));
+
+  // A switch flips on click, before the save. When the save fails the row has not
+  // changed, so nothing would flip it back: remounting reads the real value again.
+  let failedToggles = $state(0);
+  async function toggle(id: string, active: boolean) {
+    await routineStore.update(id, { active });
+    if (routineStore.error) failedToggles++;
+  }
+
+  function daysLabel(mask: number): string {
+    if (mask === 127) return tr("Каждый день").toLowerCase();
+    return DAYS.filter((_, i) => mask & (1 << i)).join(" ").toLowerCase();
+  }
+
   async function save() {
-    if (!editTitle.trim()) return;
+    if (!canSave) return;
     const mask = toMask(editDays);
-    if (mask === 0) return;
     const start = toMins(editStart);
     const dur = Math.max(15, parseInt(editDuration) || 60);
     if (editingId) {
@@ -68,43 +83,49 @@
   });
 </script>
 
-<div class="backdrop" role="presentation" onclick={onClose} onkeydown={(e) => e.key === "Escape" && onClose()}>
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <div class="dialog card" role="dialog" onclick={(e) => e.stopPropagation()}>
-    <h3 class="dialog-title">{tr("Рутины")}</h3>
+<svelte:window onkeydown={(e) => { if (e.key === "Escape") onClose(); }} />
+
+<div class="overlay backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+  <div class="modal dialog" role="dialog" aria-modal="true" aria-labelledby="routines-title" tabindex="-1">
+    <div class="head">
+      <h3 class="dialog-title" id="routines-title">{tr("Рутины")}</h3>
+      <button class="btn-icon" title={tr("Закрыть")} aria-label={tr("Закрыть")} onclick={onClose}><Icon name="x" size={16} /></button>
+    </div>
 
     <!-- Routines are only created and edited here, so this is the one place their
          failures can reach the user. -->
     {#if routineStore.error}
       <div class="alert routine-error">
         <span>{trErr(routineStore.error)}</span>
-        <button class="btn-icon" onclick={() => routineStore.clearError()}>✕</button>
+        <button class="btn-icon" title={tr("Скрыть")} aria-label={tr("Скрыть")} onclick={() => routineStore.clearError()}><Icon name="x" size={14} /></button>
       </div>
     {/if}
 
-    <div class="list">
-      {#each routineStore.routines as r (r.id)}
-        <div class="row">
-          <div class="row-info">
-            <span class="row-title" class:inactive={!r.active}>{r.title}</span>
-            <span class="row-meta">
-              {hhmmFromMins(r.start_mins)} – {hhmmFromMins(r.start_mins + r.duration_mins)}
-              · {DAYS.filter((_, i) => r.days_mask & (1 << i)).join(" ")}
-            </span>
+    {#if routineStore.routines.length > 0}
+      <div class="list">
+        {#each routineStore.routines as r (r.id)}
+          <div class="row">
+            <div class="row-info">
+              <span class="row-title" class:inactive={!r.active} title={r.title}>{r.title}</span>
+              <span class="row-meta"><span class="num">{hhmmFromMins(r.start_mins)}–{hhmmFromMins(r.start_mins + r.duration_mins)}</span>, {daysLabel(r.days_mask)}</span>
+            </div>
+            <button class="btn-icon" onclick={() => openEdit(r)} title={tr("Редактировать")} aria-label={tr("Редактировать")}><Icon name="pencil" /></button>
+            <button class="btn-icon" onclick={() => routineStore.remove(r.id)} title={tr("Удалить")} aria-label={tr("Удалить")}><Icon name="trash" /></button>
+            {#key failedToggles}
+              <span title={r.active ? tr("Выключить") : tr("Включить")}>
+                <Switch checked={r.active} onchange={(v) => toggle(r.id, v)} ariaLabel={r.title} />
+              </span>
+            {/key}
           </div>
-          <div class="row-actions">
-            <button class="btn-icon" onclick={() => routineStore.update(r.id, { active: !r.active })} title={r.active ? tr("Выключить") : tr("Включить")}>
-              {r.active ? "✓" : "○"}
-            </button>
-            <button class="btn-icon" onclick={() => openEdit(r)} title={tr("Редактировать")}><Icon name="pencil" /></button>
-            <button class="btn-icon" onclick={() => routineStore.remove(r.id)} title={tr("Удалить")}>✕</button>
-          </div>
-        </div>
-      {/each}
-    </div>
+        {/each}
+      </div>
+    {:else if editingId === undefined}
+      <p class="none">{tr("Рутина занимает одно и то же время в выбранные дни недели")}</p>
+    {/if}
 
     {#if editingId !== undefined}
       <div class="edit-form">
+        <h4 class="section-title">{editingId ? tr("Изменить рутину") : tr("Новая рутина")}</h4>
         <input bind:value={editTitle} placeholder={tr("Название рутины")} />
         <div class="day-picker">
           {#each DAYS as d, i}
@@ -116,74 +137,68 @@
         </div>
         <div class="time-row">
           <label>{tr("Начало")} <input type="time" bind:value={editStart} /></label>
-          <label>{tr("Длительность (мин)")} <input type="number" bind:value={editDuration} min="15" style="width:70px;" /></label>
-        </div>
-        <div class="actions">
-          <button class="btn-ghost" onclick={() => editingId = undefined}>{tr("Отмена")}</button>
-          <button class="btn-primary" onclick={save}>{editingId ? tr("Сохранить") : tr("Добавить")}</button>
+          <label>{tr("Длительность, мин")} <input type="number" bind:value={editDuration} min="15" /></label>
         </div>
       </div>
+      <div class="actions">
+        <button class="btn-ghost" onclick={() => editingId = undefined}>{tr("Отмена")}</button>
+        <button class="btn-primary" onclick={save} disabled={!canSave}>{editingId ? tr("Сохранить") : tr("Добавить")}</button>
+      </div>
     {:else}
-      <button class="btn-sm" style="margin-top:8px;" onclick={openNew}>{tr("+ Добавить рутину")}</button>
+      <div class="actions">
+        <button class="btn-primary" onclick={openNew}>{tr("Новая рутина")}</button>
+      </div>
     {/if}
-
-    <button class="btn-ghost" style="margin-top:8px;align-self:flex-end;" onclick={onClose}>{tr("Закрыть")}</button>
   </div>
 </div>
 
 <style>
+  .backdrop { padding: 16px; }
+
+  .dialog {
+    width: 100%;
+    max-width: 520px;
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .dialog-title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 500;
+  }
+
   /* .alert is a plain block globally; the dismiss button needs it to be a row. */
   .routine-error {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-  }
-
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    background: rgba(0,0,0,0.35);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 100;
-    padding: 16px;
-  }
-
-  .dialog {
-    width: 100%;
-    max-width: 460px;
-    max-height: 90vh;
-    overflow-y: auto;
-    padding: 18px 20px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .dialog-title {
     margin: 0;
-    font-size: 15px;
-    font-weight: 700;
   }
 
-  .list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    max-height: 300px;
-    overflow-y: auto;
-  }
+  /* No scroller of its own: the dialog already scrolls when it gets too tall. */
+  .list { border-top: 1px solid var(--border); }
 
   .row {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 6px 8px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
+    padding: 10px 0;
+    border-bottom: 1px solid var(--border);
   }
+
+  .row:last-child { border-bottom: none; }
+
+  .row > .btn-icon { padding: 6px; }
 
   .row-info {
     flex: 1;
@@ -194,68 +209,93 @@
   }
 
   .row-title {
-    font-size: 13px;
-    font-weight: 600;
+    font-size: 14px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .row-title.inactive {
-    opacity: 0.5;
-  }
+  .row-title.inactive { color: var(--text-secondary); }
 
   .row-meta {
-    font-size: 11px;
+    font-size: 12px;
     color: var(--text-secondary);
   }
 
-  .row-actions {
-    display: flex;
-    gap: 4px;
-    flex-shrink: 0;
+  .num { font-family: var(--font-mono); }
+
+  .none {
+    margin: 0;
+    font-size: 13px;
+    color: var(--text-secondary);
   }
 
   .edit-form {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 12px;
-    border: 1px solid var(--accent);
-    border-radius: var(--radius);
+    gap: 12px;
   }
+
+  .edit-form .section-title { margin: 0; }
 
   .day-picker {
     display: flex;
+    flex-wrap: wrap;
     gap: 4px;
   }
 
   .day-chip {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    font-size: 12px;
+    position: relative;
+    padding: 5px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-size: 13px;
+    color: var(--text-secondary);
   }
 
+  .day-chip:has(input:checked) {
+    background: var(--bg-hover);
+    border-color: var(--text-secondary);
+    color: var(--text-primary);
+  }
+
+  .day-chip:has(input:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  /* Invisible over its chip, as in the task dialog: still a real checkbox. */
   .day-chip input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
     margin: 0;
+    opacity: 0;
+    cursor: pointer;
   }
 
   .time-row {
-    display: flex;
-    gap: 12px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
   }
 
   .time-row label {
     display: flex;
-    align-items: center;
-    gap: 6px;
+    flex-direction: column;
+    gap: 4px;
     font-size: 12px;
+    color: var(--text-secondary);
   }
+
+  .time-row input { font-family: var(--font-mono); }
 
   .actions {
     display: flex;
-    gap: 6px;
     justify-content: flex-end;
+    gap: 8px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
   }
 </style>

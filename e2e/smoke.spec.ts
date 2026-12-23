@@ -2414,7 +2414,7 @@ test("командная палитра: «Спланировать день» �
   await page.getByPlaceholder("Поиск задач и заметок...").fill("спланировать");
   await page.locator(".result", { hasText: "Спланировать день" }).click();
 
-  await expect(page.getByRole("heading", { name: "Календарь" })).toBeVisible();
+  await expect(page.locator(".week-grid")).toBeVisible();
   // v0.9.54: выбранный режим помечается .active в общем .seg (был .active-toggle)
   await expect(page.locator(".seg button.active", { hasText: "Неделя" })).toBeVisible();
 });
@@ -5036,7 +5036,7 @@ test("рутины: создание, блок в неделе, выключен
   await expect(page.getByRole("heading", { name: "Рутины" })).toBeVisible();
 
   // Добавляем новую рутину
-  await page.getByRole("button", { name: "+ Добавить рутину" }).click();
+  await page.getByRole("button", { name: "Новая рутина" }).click();
   await page.locator(".edit-form input[placeholder='Название рутины']").fill("Планёрка");
   // Включаем Пн и Вт (первые два чекбокса)
   await page.locator(".day-chip input").nth(0).check();
@@ -7057,13 +7057,68 @@ test("календарь: клик по задаче открывает её, н
 
   // Задача открыта на правку — и календарь никуда не делся
   await expect(page.getByRole("button", { name: "Сохранить", exact: true })).toBeVisible();
-  await expect(page.locator(".page-head")).toContainText("Календарь");
+  await expect(page.locator(".month-grid")).toBeVisible();
   await expect(page.locator(".task-chip")).toHaveCount(1);
 
   // Закрытие возвращает ровно туда, где были: раздел не переключался
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "Сохранить", exact: true })).toHaveCount(0);
-  await expect(page.locator(".page-head")).toContainText("Календарь");
+  await expect(page.locator(".month-grid")).toBeVisible();
+});
+
+// «+N ещё» раньше была просто надписью: щелчок по ней попадал в клетку и открывал
+// создание задачи, а посмотреть остальные задачи дня было нельзя.
+test("календарь: «+N ещё» раскрывает день, а не создаёт задачу", async ({ page }) => {
+  const due = new Date();
+  due.setHours(23, 30, 0, 0);
+  await seedDb(page, {
+    tasks: Array.from({ length: 5 }, (_, i) => ({
+      id: `t${i}`, title: `дело ${i}`, description: "", status: "Todo", priority: "Medium", category: "Work",
+      deadline: due.toISOString(), tags: [], recurrence: null, hidden: false, sort_order: i, subtasks: [],
+      created_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+    })),
+    notes: [], projects: [],
+  });
+  await withMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Календарь" }).click();
+  const today = page.locator(".day.today");
+  await expect(today.locator(".task-chip")).toHaveCount(3);
+  await today.getByRole("button", { name: "+2 ещё" }).click();
+  await expect(today.locator(".task-chip")).toHaveCount(5);
+  await expect(page.locator(".modal")).toHaveCount(0);
+  await today.getByRole("button", { name: "Свернуть" }).click();
+  await expect(today.locator(".task-chip")).toHaveCount(3);
+});
+
+test("календарь: линия текущего времени только в сегодняшнем дне", async ({ page }) => {
+  await withMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Календарь" }).click();
+  await page.getByRole("button", { name: "Неделя" }).click();
+  await expect(page.locator(".now-line")).toHaveCount(1);
+  await expect(page.locator(".week-col.today .now-line")).toHaveCount(1);
+  await page.getByTitle("Следующая неделя").click();
+  await expect(page.locator(".now-line")).toHaveCount(0);
+});
+
+// Переключатель щёлкает сразу, до сохранения. Если сохранить не удалось, он обязан
+// вернуться: иначе показывает состояние, которого нет.
+test("рутины: неудачное выключение возвращает переключатель", async ({ page }) => {
+  await seedDb(page, {
+    tasks: [], projects: [], notes: [],
+    routines: [{ id: "r1", title: "Планёрка", days_mask: 3, start_mins: 540, duration_mins: 45, active: true }],
+    settings: { onboarding_complete: true },
+  });
+  await withMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Календарь" }).click();
+  await page.getByRole("button", { name: "Неделя" }).click();
+  await page.getByRole("button", { name: "Рутины" }).click();
+  await page.evaluate(() => { (window as any).__mockFailNext = { cmd: "update_routine", msg: "нет места" }; });
+  await page.getByRole("dialog").getByTitle("Выключить").click();
+  await expect(page.locator(".routine-error")).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Планёрка" })).toBeChecked();
 });
 
 // Та же правка на Дашборде, где кликают ВЫПОЛНЕННЫЕ задачи из попапа дня.

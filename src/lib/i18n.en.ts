@@ -167,7 +167,6 @@ export const EN: Record<string, string> = {
   "Заметка": "Note",
   "Напоминание": "Reminder",
   "Проект": "Project",
-  "Бэклог": "Backlog",
 
   // --- Quick capture ---
   "Задача": "Task",
@@ -292,9 +291,6 @@ export const EN: Record<string, string> = {
   "Все активные задачи уже в расписании": "All active tasks are already scheduled",
   "ИИ разложит важные задачи из бэклога по свободному времени сегодня":
     "AI will fit important backlog tasks into today’s free time",
-  "Задачи разложены по дате дедлайна. Красные — просроченные, зачёркнутые — выполненные. Клик по задаче открывает её, клик по дню — создаёт задачу с дедлайном на этот день.":
-    "Tasks are laid out by deadline date. Red are overdue, struck through are completed. Clicking a task opens it; clicking a day creates a task due that day.",
-  "Перетащите на день и время": "Drag onto a day and time",
   "Снять блок": "Remove block",
   "Создать задачу на этот день": "Create a task for this day",
   "Простой внутри блока по данным мониторинга": "Idle time inside the block, from monitoring data",
@@ -365,10 +361,8 @@ export const EN: Record<string, string> = {
   "Редактировать": "Edit",
 
   // --- Routines ---
-  "+ Добавить рутину": "+ Add routine",
   "Название рутины": "Routine name",
   "Начало": "Start",
-  "Длительность (мин)": "Duration (min)",
 
   // --- The "Today" screen ---
   "{done} из {total} выполнено": "{done} of {total} done",
@@ -576,7 +570,6 @@ export const EN: Record<string, string> = {
   "Здоровье": "Health",
   "Изменения сохраняются сразу. Todo/В работе/Готово/Архив — встроенные (с ними связаны трекинг времени и завершение задач), их можно только перекрасить. Свои статусы удобны как промежуточные колонки канбан-доски; при удалении такого статуса задачи переходят в «Todo».": "Changes are saved immediately. Todo/In progress/Done/Archive are built-in (time tracking and task completion depend on them) and can only be recoloured. Custom statuses work well as intermediate Kanban columns; deleting one moves its tasks to “Todo”.",
   "Изменения сохраняются сразу. При удалении категории её задачи переходят в «Другое».": "Changes are saved immediately. Deleting a category moves its tasks to “Other”.",
-  "ИИ предложил {n} блок(а) — пунктиром в сетке": "AI suggested {n} block(s) — dashed in the grid",
   "или": "or",
   "Импорт (ZIP)": "Import (ZIP)",
   "Импорт завершён ✓ Приложение перезапускается...": "Import complete ✓ Restarting the app...",
@@ -622,7 +615,6 @@ export const EN: Record<string, string> = {
   "Не удалось создать заметку": "Could not create the note",
   "Не удалось сохранить": "Could not save",
   "Не удалось сохранить подзадачи": "Could not save the subtasks",
-  "Нижняя кромка блока тянется мышью.": "Drag the bottom edge of a block with the mouse.",
   "Новая категория": "New category",
   "Новый статус (для канбана)": "New status (for Kanban)",
   "Обзор…": "Browse…",
@@ -643,7 +635,6 @@ export const EN: Record<string, string> = {
   "Перерыв": "Break",
   "Перерыв (мин)": "Break (min)",
   "Перерыв после N минут работы (0 — выкл)": "Break after N minutes of work (0 — off)",
-  "Перетащите задачу в сетку — блок встанет с шагом {n} мин.": "Drag a task into the grid — the block snaps to {n} min.",
   "Планирую…": "Planning…",
   "Пн": "Mon",
   "по {days}": "on {days}",
@@ -921,4 +912,14 @@ export const EN: Record<string, string> = {
   "ИИ отключён — включите провайдера в Настройках, чтобы получать разбор.": "AI is off. Choose a provider in Settings to get a review.",
   "Короткий разбор вашей продуктивности.": "A short review of your productivity.",
   "Что сделано за период и сколько времени было активным.": "What got done in the period and how much of the time was active.",
+
+  // The Calendar and routines, after the redesign
+  "Без времени": "No time set",
+  "Предложено блоков: {n}. В сетке они пунктиром": "Suggested blocks: {n}. They are dashed in the grid",
+  "Перетащите задачу в сетку, шаг {n} минут. Нижний край блока меняет длительность": "Drag a task into the grid, it snaps to {n} minutes. The bottom edge of a block changes its length",
+  "Задачи стоят на дне дедлайна. Щелчок по дню создаёт задачу": "Tasks sit on their deadline day. Click a day to add a task",
+  "Новая рутина": "New routine",
+  "Изменить рутину": "Edit routine",
+  "Длительность, мин": "Duration, min",
+  "Рутина занимает одно и то же время в выбранные дни недели": "A routine takes the same time on the chosen days of the week",
 };
