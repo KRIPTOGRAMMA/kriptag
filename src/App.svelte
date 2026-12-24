@@ -59,6 +59,8 @@
     // may not be mounted (the Calendar or Dashboard is open) while the store is shared.
     const unlistenNote = listen("note-created", () => noteStore.load());
     const unlistenTask = listen("task-created", () => taskStore.load());
+    // A button on a reminder's notification changes the note as well.
+    void listen("note-updated", () => noteStore.load());
     void unlistenNote;
     void unlistenTask;
     // Settings.svelte lives in the same webview, so this is an ordinary window event

@@ -1621,7 +1621,7 @@
     <label class="row">
       {@render text(t("Первое предупреждение"), t("До дедлайна"))}
       <span class="ctl">
-        <input class="num" type="number" min="1" bind:value={settings.deadline_warn_hours} />
+        <input class="num" type="number" min="1" max="720" bind:value={settings.deadline_warn_hours} />
         <span class="unit">{t("ч")}</span>
       </span>
     </label>
@@ -1644,7 +1644,7 @@
     <label class="row">
       {@render text(t("Перерыв после работы"), t("0 выключает напоминание"))}
       <span class="ctl">
-        <input class="num" type="number" min="0" bind:value={settings.nudge_after_mins} />
+        <input class="num" type="number" min="0" max="1440" bind:value={settings.nudge_after_mins} />
         <span class="unit">{t("мин")}</span>
       </span>
     </label>
@@ -1676,7 +1676,7 @@
     <h4 class="group-title">{t("Звук")}</h4>
     <div class="row">
       {@render text(t("Звук уведомлений"), settings.notify_sound === "silent"
-        ? t("«Без звука» действует только на уведомления с кнопками (Linux): остальные показывает системный плагин, а он не умеет глушить звук.")
+        ? t("На Linux «Без звука» действует только на уведомления с кнопками: остальные показывает системный плагин, а он не умеет глушить звук.")
         : "")}
       <span class="ctl">
         <button onclick={() => api.previewNotifySound(settings!.notify_sound)}>{t("Прослушать")}</button>

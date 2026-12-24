@@ -24,7 +24,9 @@ pub fn start_triggers(app: tauri::AppHandle, pool: SqlitePool, work_mode: Arc<Mu
                 continue;
             }
 
-            let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            let local_today = chrono::Local::now().date_naive();
+            let today = local_today.format("%Y-%m-%d").to_string();
+            let lang = crate::i18n::current_lang(&pool).await;
             if get_setting(&pool, "last_overdue_notify").await.as_deref() == Some(today.as_str()) {
                 continue;
             }
@@ -36,7 +38,8 @@ pub fn start_triggers(app: tauri::AppHandle, pool: SqlitePool, work_mode: Arc<Mu
                     &pool,
                     "overdue",
                     "Kriptag",
-                    &format!("Просроченных задач уже {}. Загляни в список и разбери завалы.", count),
+                    &crate::i18n::tr_args("Просроченных задач уже {n}. Загляни в список и разбери завалы.", lang,
+                        &[("n", count.to_string())]),
                 ).await;
                 let _ = set_setting(&pool, "last_overdue_notify", &today).await;
             }
@@ -45,15 +48,15 @@ pub fn start_triggers(app: tauri::AppHandle, pool: SqlitePool, work_mode: Arc<Mu
             // still have them open. It has its own daily cooldown.
             if get_setting(&pool, "last_missed_notify").await.as_deref() != Some(today.as_str()) {
                 let missed = missed_days(&pool).await;
-                let streak =
-                    consecutive_missed_days(chrono::Utc::now().date_naive(), &missed);
+                let streak = consecutive_missed_days(local_today, &missed);
                 if streak >= MISSED_DAYS_THRESHOLD {
                     send_notification(
                         &app,
                         &pool,
                         "missed_days",
                         "Kriptag",
-                        &format!("Уже {} дн. подряд задачи остаются несделанными. Может, пересмотреть план?", streak),
+                        &crate::i18n::tr_args("Уже {n} дн. подряд задачи остаются несделанными. Может, пересмотреть план?", lang,
+                            &[("n", streak.to_string())]),
                     ).await;
                     let _ = set_setting(&pool, "last_missed_notify", &today).await;
                 }
@@ -62,11 +65,11 @@ pub fn start_triggers(app: tauri::AppHandle, pool: SqlitePool, work_mode: Arc<Mu
     });
 }
 
-// Past days on which still-open tasks had their deadlines.
+// Past local days on which still-open tasks had their deadlines.
 pub async fn missed_days(pool: &SqlitePool) -> std::collections::HashSet<chrono::NaiveDate> {
     let rows = sqlx::query(
-        "SELECT DISTINCT date(deadline) as d FROM tasks
-         WHERE deadline IS NOT NULL AND date(deadline) < date('now')
+        "SELECT DISTINCT date(deadline, 'localtime') as d FROM tasks
+         WHERE date(deadline, 'localtime') < date('now', 'localtime')
            AND status NOT IN ('Done', 'Archived') AND hidden = 0 AND deleted_at IS NULL",
     )
     .fetch_all(pool)
@@ -184,6 +187,6 @@ mod tests {
 
         let missed = missed_days(&pool).await;
         assert_eq!(missed.len(), 1);
-        assert!(missed.contains(&chrono::Utc::now().date_naive().pred_opt().unwrap()));
+        assert!(missed.contains(&chrono::Local::now().date_naive().pred_opt().unwrap()));
     }
 }

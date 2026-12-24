@@ -13,10 +13,12 @@ const BREAK_SECS: i64 = 300;
 
 // Pure logic: the continuous "active tail" in seconds. We walk from the end (the
 // most recent rows) summing Active entries until another state or a hole breaks the run.
-// rows are (state, duration, end as unix seconds), sorted by time ascending.
-pub fn trailing_active_secs(rows: &[(String, i64, i64)]) -> i64 {
+// rows are (state, duration, end as unix seconds), sorted by time ascending. `now` is in
+// unix seconds too: a hole between the last row and now is a break like any other.
+// `unwritten` is how old the last row may be just because the next one is not due yet.
+pub fn trailing_active_secs(rows: &[(String, i64, i64)], now: i64, unwritten: i64) -> i64 {
     let mut total = 0;
-    let mut next_start = None;
+    let mut next_start = Some(now - unwritten);
     for (state, dur, end) in rows.iter().rev() {
         if state != "Active" || next_start.is_some_and(|s: i64| s - end > BREAK_SECS) {
             break;
@@ -42,7 +44,7 @@ pub fn start_nudger(app: tauri::AppHandle, pool: SqlitePool, work_mode: Arc<Mute
                 continue;
             }
 
-            let after_mins = get_u64_setting(&pool, "nudge_after_mins", 90).await;
+            let after_mins = get_u64_setting(&pool, "nudge_after_mins", 90).await.min(1440);
             if after_mins == 0 {
                 continue;
             }
@@ -70,14 +72,17 @@ pub fn start_nudger(app: tauri::AppHandle, pool: SqlitePool, work_mode: Arc<Mute
                 Err(_) => continue,
             };
 
-            let active_secs = trailing_active_secs(&rows);
+            let unwritten = get_u64_setting(&pool, "log_interval_secs", 60).await.min(600) as i64;
+            let active_secs = trailing_active_secs(&rows, chrono::Utc::now().timestamp(), unwritten);
             if active_secs >= (after_mins * 60) as i64 {
+                let lang = crate::i18n::current_lang(&pool).await;
                 send_notification(
                     &app,
                     &pool,
                     "nudge",
-                    "Пора сделать перерыв",
-                    &format!("Ты работаешь без перерыва уже {} мин. Встань, разомнись :)", active_secs / 60),
+                    &crate::i18n::tr("Пора сделать перерыв", lang),
+                    &crate::i18n::tr_args("Ты работаешь без перерыва уже {n} мин. Встань, разомнись :)", lang,
+                        &[("n", (active_secs / 60).to_string())]),
                 ).await;
                 last_nudge = Some(Instant::now());
             }
@@ -95,35 +100,47 @@ mod tests {
         rows.iter().map(|(s, d)| { end += d; (s.to_string(), *d, end) }).collect()
     }
 
+    fn tail(rows: &[(String, i64, i64)]) -> i64 {
+        trailing_active_secs(rows, rows.last().unwrap().2, 60)
+    }
+
+    #[test]
+    fn just_back_from_a_break_is_not_nagged() {
+        let rows = log(&[("Active", 6000)]);
+        assert_eq!(trailing_active_secs(&rows, 6000 + 300, 60), 6000);
+        assert_eq!(trailing_active_secs(&rows, 6000 + 3600, 60), 0);
+        assert_eq!(trailing_active_secs(&rows, 6000 + 3600, 600), 0);
+    }
+
     #[test]
     fn a_night_asleep_is_a_break() {
         let mut rows = log(&[("Active", 3600), ("Active", 60)]);
-        assert_eq!(trailing_active_secs(&rows), 3660);
+        assert_eq!(tail(&rows), 3660);
         rows[1].2 += 8 * 3600;
-        assert_eq!(trailing_active_secs(&rows), 60);
+        assert_eq!(tail(&rows), 60);
     }
 
     #[test]
     fn empty_is_zero() {
-        assert_eq!(trailing_active_secs(&[]), 0);
+        assert_eq!(trailing_active_secs(&[], 0, 60), 0);
     }
 
     #[test]
     fn sums_only_trailing_active() {
         let rows = log(&[("Active", 60), ("Idle", 60), ("Active", 60), ("Active", 60)]);
         // the tail: two Active entries of 60 each -> 120; the preceding Idle breaks it
-        assert_eq!(trailing_active_secs(&rows), 120);
+        assert_eq!(tail(&rows), 120);
     }
 
     #[test]
     fn idle_at_end_breaks_immediately() {
         let rows = log(&[("Active", 60), ("Active", 60), ("Idle", 60)]);
-        assert_eq!(trailing_active_secs(&rows), 0);
+        assert_eq!(tail(&rows), 0);
     }
 
     #[test]
     fn all_active_sums_all() {
         let rows = log(&[("Active", 90), ("Active", 90), ("Active", 90)]);
-        assert_eq!(trailing_active_secs(&rows), 270);
+        assert_eq!(tail(&rows), 270);
     }
 }

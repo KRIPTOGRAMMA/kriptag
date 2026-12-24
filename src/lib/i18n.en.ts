@@ -114,8 +114,8 @@ export const EN: Record<string, string> = {
   "Сообщение": "Message",
   "Без звука": "Silent",
   "Прослушать": "Play",
-  "«Без звука» действует только на уведомления с кнопками (Linux): остальные показывает системный плагин, а он не умеет глушить звук.":
-    "\"Silent\" only applies to notifications with buttons (Linux): the rest go through the system plugin, which cannot suppress sound.",
+  "На Linux «Без звука» действует только на уведомления с кнопками: остальные показывает системный плагин, а он не умеет глушить звук.":
+    "On Linux \"Silent\" only applies to notifications with buttons: the rest go through the system plugin, which cannot suppress sound.",
   "К плиткам": "Back to tiles",
   "Доска": "Board",
   "+ Новая": "+ New",

@@ -1917,7 +1917,7 @@ mod tests {
         };
         let rung = || sqlx::query_scalar::<_, bool>("SELECT notified_reminder FROM notes");
         update_note_impl(&pool, note.id.clone(), set(Some("2026-01-01T10:00:00+00:00"))).await.unwrap();
-        crate::notifier::scheduler::mark_reminder_notified(&pool, &note.id).await;
+        crate::notifier::scheduler::mark_reminder_notified(&pool, &note.id, "2026-01-01T10:00:00+00:00").await;
 
         // The same moment, written the way the browser writes it.
         update_note_impl(&pool, note.id.clone(), set(Some("2026-01-01T10:00:00.000Z"))).await.unwrap();

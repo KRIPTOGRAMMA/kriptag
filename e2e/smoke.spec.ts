@@ -8330,3 +8330,41 @@ test("настройки: режим и пауза из трея не затир
   await page.getByRole("option", { name: "Study" }).click();
   await expect.poll(async () => (await settings()).work_mode).toBe("Study");
 });
+
+test("заметка: «Отложить» на уведомлении не отменяется открытым редактором", async ({ page }) => {
+  const at = (h: number) => `2030-01-01T${h}:00:00.000Z`;
+  await seedDb(page, {
+    tasks: [], projects: [], settings: { onboarding_complete: true },
+    notes: [{ id: "n1", title: "Звонок", content: "", tags: [], linked_task_id: null, project_id: null, pinned: false, created_at: at(10), updated_at: at(10), reminder_at: at(14) }],
+  });
+  await withMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Заметки", exact: true }).click();
+  await page.getByText("Звонок").first().click();
+  const input = page.locator('input[type="datetime-local"]');
+  await expect(input).not.toHaveValue("");
+  const before = await input.inputValue();
+
+  // Кнопка на уведомлении перенесла напоминание на час.
+  await page.evaluate(async (reminder_at) => {
+    const w = window as any;
+    await w.__TAURI_INTERNALS__.invoke("update_note", { id: "n1", patch: { reminder_at } });
+    w.__mockEmit("note-updated", null);
+  }, at(15));
+  await expect(input).not.toHaveValue(before);
+
+  // Правка на странице время напоминания с собой не несёт.
+  const patches = await page.evaluateHandle(() => {
+    const w = window as any, seen: any[] = [], invoke = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = (cmd: string, args: any) => {
+      if (cmd === "update_note") seen.push(args.patch);
+      return invoke(cmd, args);
+    };
+    return seen;
+  });
+  const tag = page.getByPlaceholder(/тег/i).first();
+  await tag.fill("важное");
+  await tag.press("Enter");
+  await expect.poll(() => patches.evaluate((p) => p.some((x: any) => x.tags))).toBe(true);
+  expect(await patches.evaluate((p) => p.some((x: any) => "reminder_at" in x))).toBe(false);
+});

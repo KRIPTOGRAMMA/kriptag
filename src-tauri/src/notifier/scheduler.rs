@@ -7,9 +7,10 @@ use crate::commands::settings::WorkMode;
 pub fn start_scheduler(app: tauri::AppHandle, pool: SqlitePool, work_mode: Arc<Mutex<WorkMode>>) {
     tokio::spawn(async move {
         loop {
-            // Under Focus or an active pause we still check and mark deadlines but
-            // do not send: otherwise a batch of stale notifications would arrive the
-            // moment the mute is lifted.
+            // Under Focus or an active pause nothing is shown. What only informs goes
+            // straight to the Notification Centre; a reminder and a reached deadline
+            // wait for the pause to end.
+            release_finished_blocks(&pool, Utc::now()).await;
             let mode = work_mode.lock().unwrap().clone();
             let muted = crate::notifier::mute::muted_now(&pool, &mode).await;
             check_deadlines(&app, &pool, muted).await;
@@ -46,24 +47,38 @@ async fn mark_notified(pool: &SqlitePool, id: &str, deadline_str: &str, column: 
     let _ = sqlx::query(&sql).bind(id).bind(deadline_str).execute(pool).await;
 }
 
-async fn check_deadlines(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool) {
-    use crate::commands::settings::get_u64_setting;
-    let now = Utc::now();
-    let warn_hours = get_u64_setting(pool, "deadline_warn_hours", 24).await as i64;
-    let warn_mins = get_u64_setting(pool, "deadline_warn_minutes", 60).await as i64;
-    let at_hours = now + chrono::Duration::hours(warn_hours);
-    let at_mins = now + chrono::Duration::minutes(warn_mins);
-    let lang = crate::i18n::current_lang(pool).await;
-    let msg_hours = crate::i18n::tr_args("Дедлайн через {n} ч", lang, &[("n", warn_hours.to_string())]);
-    let msg_mins = crate::i18n::tr_args("Дедлайн через {n} мин", lang, &[("n", warn_mins.to_string())]);
-    // The early warning is whichever is further from now. We do not assume the
-    // "hours" setting always exceeds the "minutes" one: the user may have set 1h
-    // and 90min.
-    let (early_at, early_msg, late_at, late_msg) = if at_hours >= at_mins {
-        (at_hours, &msg_hours, at_mins, &msg_mins)
+/// Up to which moment a deadline gets the early and the late warning. The early one is
+/// whichever setting reaches further: the user may have set 1 h and 90 min.
+///
+/// Clamped here as well as on saving: an absurd number overflows the date and would end
+/// the scheduler.
+pub async fn warning_windows(pool: &SqlitePool, now: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
+    use crate::commands::settings::{get_u64_setting, MAX_WARN_HOURS};
+    let hours = get_u64_setting(pool, "deadline_warn_hours", 24).await.min(MAX_WARN_HOURS);
+    let mins = get_u64_setting(pool, "deadline_warn_minutes", 60).await.min(1440);
+    let a = now + chrono::Duration::hours(hours as i64);
+    let b = now + chrono::Duration::minutes(mins as i64);
+    (a.max(b), a.min(b))
+}
+
+// The time really left, not the configured one: a task may be created inside the window.
+fn time_left(left: chrono::Duration, lang: crate::i18n::Lang) -> String {
+    let mins = (left.num_seconds() + 59) / 60;
+    if mins >= 120 {
+        crate::i18n::tr_args("Дедлайн через {n} ч", lang, &[("n", ((mins + 30) / 60).to_string())])
     } else {
-        (at_mins, &msg_mins, at_hours, &msg_hours)
-    };
+        crate::i18n::tr_args("Дедлайн через {n} мин", lang, &[("n", mins.to_string())])
+    }
+}
+
+/// After a pause, more than this many held notifications become one.
+const HELD_ONE_BY_ONE: usize = 3;
+
+async fn check_deadlines(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool) {
+    let now = Utc::now();
+    let (early_at, late_at) = warning_windows(pool, now).await;
+    let lang = crate::i18n::current_lang(pool).await;
+    let mut reached: Vec<(String, String, String)> = vec![];
 
     let rows = match sqlx::query(
         "SELECT id, title, deadline, notified_24h, notified_1h, notified_deadline
@@ -87,20 +102,39 @@ async fn check_deadlines(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool)
         let Ok(deadline) = chrono::DateTime::parse_from_rfc3339(&deadline_str) else { continue; };
         let deadline = deadline.with_timezone(&Utc);
 
-        if !notified_24h && deadline <= early_at && deadline > late_at {
-            if !muted { send_deadline_notification(app, pool, &id, &title, early_msg).await; }
-            mark_notified(pool, &id, &deadline_str, "notified_24h").await;
+        let warning = if !notified_24h && deadline <= early_at && deadline > late_at {
+            "notified_24h"
+        } else if !notified_1h && deadline <= late_at && deadline > now {
+            "notified_1h"
+        } else {
+            if !notified_deadline && deadline <= now && !muted {
+                reached.push((id, title, deadline_str));
+            }
+            continue;
+        };
+        let body = time_left(deadline - now, lang);
+        if muted {
+            log_notification(pool, "deadline", &title, &body, Some("task"), Some(&id)).await;
+        } else {
+            send_deadline_notification(app, pool, &id, &deadline_str, &title, &body).await;
         }
+        mark_notified(pool, &id, &deadline_str, warning).await;
+    }
 
-        if !notified_1h && deadline <= late_at && deadline > now {
-            if !muted { send_deadline_notification(app, pool, &id, &title, late_msg).await; }
-            mark_notified(pool, &id, &deadline_str, "notified_1h").await;
+    let body = crate::i18n::tr("Дедлайн наступил!", lang);
+    let many = reached.len() > HELD_ONE_BY_ONE;
+    for (id, title, deadline) in &reached {
+        if many {
+            log_notification(pool, "deadline", title, &body, Some("task"), Some(id)).await;
+        } else {
+            send_deadline_notification(app, pool, id, deadline, title, &body).await;
         }
-
-        if !notified_deadline && deadline <= now {
-            if !muted { send_deadline_notification(app, pool, &id, &title, &crate::i18n::tr("Дедлайн наступил!", lang)).await; }
-            mark_notified(pool, &id, &deadline_str, "notified_deadline").await;
-        }
+        mark_notified(pool, id, deadline, "notified_deadline").await;
+    }
+    if many {
+        let body = crate::i18n::tr_args("Наступили дедлайны: {n}. Список в центре уведомлений.", lang,
+            &[("n", reached.len().to_string())]);
+        send_notification(app, pool, "deadline", "Kriptag", &body).await;
     }
 }
 
@@ -108,6 +142,7 @@ async fn check_deadlines(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool)
 pub struct BlockDue {
     pub id: String,
     pub title: String,
+    pub scheduled_at: String, // as the DB spells it, for mark_block_notified
     pub end_local: String, // the block's end as local "HH:MM", for the push text
     pub end_utc: DateTime<Utc>,
 }
@@ -141,6 +176,7 @@ pub async fn blocks_due(pool: &SqlitePool, now: chrono::DateTime<Utc>, grace_min
             due.push(BlockDue {
                 id: row.get("id"),
                 title: row.get("title"),
+                scheduled_at: scheduled_str,
                 end_local: end.format("%H:%M").to_string(),
                 end_utc,
             });
@@ -149,9 +185,10 @@ pub async fn blocks_due(pool: &SqlitePool, now: chrono::DateTime<Utc>, grace_min
     due
 }
 
-pub async fn mark_block_notified(pool: &SqlitePool, id: &str) {
-    let _ = sqlx::query("UPDATE tasks SET notified_block = 1 WHERE id = ?")
-        .bind(id).execute(pool).await;
+// Only at the time that was announced, for the same reason as in mark_notified.
+pub async fn mark_block_notified(pool: &SqlitePool, id: &str, scheduled_at: &str) {
+    let _ = sqlx::query("UPDATE tasks SET notified_block = 1 WHERE id = ? AND scheduled_at = ?")
+        .bind(id).bind(scheduled_at).execute(pool).await;
 }
 
 // Overdue blocks (older than the grace window) that were never notified about
@@ -168,20 +205,55 @@ async fn sweep_stale_blocks(pool: &SqlitePool, now: chrono::DateTime<Utc>, grace
 }
 
 const BLOCK_GRACE_MINS: i64 = 10;
+const BLOCK_SOURCE: &str = "block:";
+
+// A block mutes notifications until its end. Completed, moved or deleted, it no longer
+// does; made shorter or longer, it does until the new end.
+async fn release_finished_blocks(pool: &SqlitePool, now: DateTime<Utc>) {
+    for (source, until) in crate::notifier::mute::sources(pool).await {
+        let Some(id) = source.strip_prefix(BLOCK_SOURCE) else { continue };
+        let block: Result<Option<(String, i64)>, _> = sqlx::query_as(
+            "SELECT scheduled_at, COALESCE(scheduled_mins, 60) FROM tasks
+             WHERE id = ? AND scheduled_at IS NOT NULL AND hidden = 0 AND deleted_at IS NULL
+               AND status NOT IN ('Done', 'Archived')",
+        )
+        .bind(id)
+        .fetch_optional(pool)
+        .await;
+        let Ok(block) = block else { continue };
+        let end = block.and_then(|(at, mins)| {
+            let start = DateTime::parse_from_rfc3339(&at).ok()?.to_utc();
+            let end = start + chrono::Duration::minutes(mins);
+            (start <= now && now < end).then_some(end)
+        });
+        match end {
+            Some(end) if end == until => {}
+            Some(end) => crate::notifier::mute::pause_for(pool, &source, end).await,
+            None => crate::notifier::mute::release(pool, &source).await,
+        }
+    }
+}
+
+// Shows a notification, or under a pause only writes it to the Notification Centre.
+async fn push(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool, kind: &str, title: &str, body: &str) {
+    if muted {
+        log_notification(pool, kind, title, body, None, None).await;
+    } else {
+        send_notification(app, pool, kind, title, body).await;
+    }
+}
 
 async fn check_blocks(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool) {
     let now = Utc::now();
     let focus_auto = crate::commands::settings::get_bool_setting(pool, "focus_mode_auto", true).await;
     for block in blocks_due(pool, now, BLOCK_GRACE_MINS).await {
-        if !muted {
-            let lang = crate::i18n::current_lang(pool).await;
-            let body = crate::i18n::tr_args("Начался блок (до {time})", lang, &[("time", block.end_local.clone())]);
-            send_notification(app, pool, "block", &block.title, &body).await;
-        }
+        let lang = crate::i18n::current_lang(pool).await;
+        let body = crate::i18n::tr_args("Начался блок (до {time})", lang, &[("time", block.end_local.clone())]);
+        push(app, pool, muted, "block", &block.title, &body).await;
         if focus_auto {
-            crate::notifier::mute::extend_quiet_until(pool, block.end_utc).await;
+            crate::notifier::mute::pause_for(pool, &format!("{BLOCK_SOURCE}{}", block.id), block.end_utc).await;
         }
-        mark_block_notified(pool, &block.id).await;
+        mark_block_notified(pool, &block.id, &block.scheduled_at).await;
     }
     sweep_stale_blocks(pool, now, BLOCK_GRACE_MINS).await;
 }
@@ -190,6 +262,7 @@ async fn check_blocks(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool) {
 pub struct ReminderDue {
     pub note_id: String,
     pub title: String,
+    pub reminder_at: String,
 }
 
 // Note reminders that have come due and have not been notified about yet. As
@@ -198,7 +271,7 @@ pub struct ReminderDue {
 // silent forever.
 pub async fn note_reminders_due(pool: &SqlitePool, now: chrono::DateTime<Utc>) -> Vec<ReminderDue> {
     let rows = match sqlx::query(
-        "SELECT id, title FROM notes WHERE notified_reminder = 0 AND deleted_at IS NULL AND reminder_at IS NOT NULL AND reminder_at <= ?"
+        "SELECT id, title, reminder_at FROM notes WHERE notified_reminder = 0 AND deleted_at IS NULL AND reminder_at IS NOT NULL AND reminder_at <= ?"
     )
     .bind(now.to_rfc3339())
     .fetch_all(pool)
@@ -208,22 +281,34 @@ pub async fn note_reminders_due(pool: &SqlitePool, now: chrono::DateTime<Utc>) -
         Err(_) => return vec![],
     };
     rows.into_iter()
-        .map(|row| ReminderDue { note_id: row.get("id"), title: row.get("title") })
+        .map(|row| ReminderDue { note_id: row.get("id"), title: row.get("title"), reminder_at: row.get("reminder_at") })
         .collect()
 }
 
-pub async fn mark_reminder_notified(pool: &SqlitePool, note_id: &str) {
-    let _ = sqlx::query("UPDATE notes SET notified_reminder = 1 WHERE id = ?")
-        .bind(note_id).execute(pool).await;
+pub async fn mark_reminder_notified(pool: &SqlitePool, note_id: &str, reminder_at: &str) {
+    let _ = sqlx::query("UPDATE notes SET notified_reminder = 1 WHERE id = ? AND reminder_at = ?")
+        .bind(note_id).bind(reminder_at).execute(pool).await;
 }
 
 async fn check_note_reminders(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool) {
-    let now = Utc::now();
-    for reminder in note_reminders_due(pool, now).await {
-        if !muted {
-            send_note_reminder(app, pool, &reminder.note_id, &reminder.title).await;
+    // A reminder is a promise: under a pause it waits instead of being dropped.
+    if muted { return; }
+    let due = note_reminders_due(pool, Utc::now()).await;
+    let lang = crate::i18n::current_lang(pool).await;
+    let many = due.len() > HELD_ONE_BY_ONE;
+    for r in &due {
+        if many {
+            let body = crate::i18n::tr("Напоминание о заметке", lang);
+            log_notification(pool, "note_reminder", &r.title, &body, Some("note"), Some(&r.note_id)).await;
+        } else {
+            send_note_reminder(app, pool, r).await;
         }
-        mark_reminder_notified(pool, &reminder.note_id).await;
+        mark_reminder_notified(pool, &r.note_id, &r.reminder_at).await;
+    }
+    if many {
+        let body = crate::i18n::tr_args("Напоминаний о заметках: {n}. Список в центре уведомлений.", lang,
+            &[("n", due.len().to_string())]);
+        send_notification(app, pool, "note_reminder", "Kriptag", &body).await;
     }
 }
 
@@ -233,9 +318,9 @@ async fn check_note_reminders(app: &tauri::AppHandle, pool: &SqlitePool, muted: 
 pub async fn send_note_reminder(
     app: &tauri::AppHandle,
     pool: &SqlitePool,
-    note_id: &str,
-    title: &str,
+    reminder: &ReminderDue,
 ) {
+    let (note_id, title) = (reminder.note_id.as_str(), reminder.title.as_str());
     let lang = crate::i18n::current_lang(pool).await;
     let body_owned = crate::i18n::tr("Напоминание о заметке", lang);
     let body = body_owned.as_str();
@@ -246,7 +331,7 @@ pub async fn send_note_reminder(
         crate::notifier::actions::show_with_actions(
             app.clone(),
             pool.clone(),
-            ActionTarget::Note(note_id.to_string()),
+            ActionTarget::Note { id: note_id.to_string(), reminder_at: reminder.reminder_at.clone() },
             title,
             body,
             &[
@@ -284,6 +369,7 @@ pub async fn goals_due(pool: &SqlitePool, now: chrono::DateTime<Utc>) -> Vec<Goa
         Err(_) => return vec![],
     };
 
+    let lang = crate::i18n::current_lang(pool).await;
     let mut due = vec![];
     for p in projects {
         if p.archived || (p.goal_tasks.is_none() && p.goal_mins.is_none()) {
@@ -296,13 +382,22 @@ pub async fn goals_due(pool: &SqlitePool, now: chrono::DateTime<Utc>) -> Vec<Goa
             continue;
         }
         let mut parts = vec![];
-        if let Some(n) = p.goal_tasks { parts.push(format!("{} задач", n)); }
-        if let Some(n) = p.goal_mins { parts.push(format!("{} мин", n)); }
-        let period = if p.goal_period == "month" { "месяца" } else { "недели" };
+        if let Some(n) = p.goal_tasks {
+            parts.push(crate::i18n::tr_args("{n} задач", lang, &[("n", n.to_string())]));
+        }
+        if let Some(n) = p.goal_mins {
+            parts.push(crate::i18n::tr_args("{n} мин", lang, &[("n", n.to_string())]));
+        }
+        let parts = [("parts", parts.join(" · "))];
+        let body = if p.goal_period == "month" {
+            crate::i18n::tr_args("Цель месяца выполнена: {parts} 🎉", lang, &parts)
+        } else {
+            crate::i18n::tr_args("Цель недели выполнена: {parts} 🎉", lang, &parts)
+        };
         due.push(GoalDue {
             id: p.id,
             name: p.name,
-            body: format!("Цель {} выполнена: {} 🎉", period, parts.join(" · ")),
+            body,
             period_key: key,
         });
     }
@@ -317,6 +412,14 @@ pub async fn mark_goal_notified(pool: &SqlitePool, id: &str, period_key: &str) {
 async fn check_morning_digest(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool) {
     let now = Utc::now();
     if !morning_digest_due(pool, now).await { return; }
+    let lang = crate::i18n::current_lang(pool).await;
+    let body = digest_body(pool, now, lang).await;
+    push(app, pool, muted, "digest", &crate::i18n::tr("Утренняя сводка", lang), &body).await;
+    let today = now.with_timezone(&Local).format("%Y-%m-%d").to_string();
+    crate::commands::settings::set_setting(pool, "morning_digest_last", &today).await.ok();
+}
+
+async fn digest_body(pool: &SqlitePool, now: DateTime<Utc>, lang: crate::i18n::Lang) -> String {
     let local_today = now.with_timezone(&Local).date_naive();
     let tomorrow_local = local_today.succ_opt().unwrap_or(local_today);
     let tomorrow_utc = Local
@@ -333,7 +436,7 @@ async fn check_morning_digest(app: &tauri::AppHandle, pool: &SqlitePool, muted: 
         .unwrap_or(now - chrono::Duration::hours(12));
     let blocks = sqlx::query(
         "SELECT title, COALESCE(scheduled_mins, 60) AS mins, scheduled_at
-         FROM tasks WHERE hidden = 0 AND status != 'Done' AND deleted_at IS NULL
+         FROM tasks WHERE hidden = 0 AND status NOT IN ('Done', 'Archived') AND deleted_at IS NULL
            AND scheduled_at IS NOT NULL AND scheduled_at < ? AND scheduled_at >= ?"
     )
     .bind(tomorrow_utc.to_rfc3339())
@@ -344,7 +447,7 @@ async fn check_morning_digest(app: &tauri::AppHandle, pool: &SqlitePool, muted: 
     let due_row = sqlx::query(
         "SELECT COUNT(*) AS due,
                 SUM(CASE WHEN deadline < ? THEN 1 ELSE 0 END) AS overdue
-         FROM tasks WHERE hidden = 0 AND status != 'Done' AND deleted_at IS NULL
+         FROM tasks WHERE hidden = 0 AND status NOT IN ('Done', 'Archived') AND deleted_at IS NULL
            AND deadline IS NOT NULL AND deadline < ?"
     )
     .bind(now.to_rfc3339())
@@ -356,45 +459,40 @@ async fn check_morning_digest(app: &tauri::AppHandle, pool: &SqlitePool, muted: 
         _ => (0i64, 0i64),
     };
 
-    let mut body = String::new();
+    let count = |n: i64| [("n", n.to_string())];
+    let mut lines = vec![];
     if !blocks.is_empty() {
-        body.push_str(&format!("Запланировано блоков: {}\n", blocks.len()));
+        lines.push(crate::i18n::tr_args("Запланировано блоков: {n}", lang, &count(blocks.len() as i64)));
         for b in blocks.iter().take(3) {
-            let title: String = b.get("title");
-            let mins: i64 = b.get("mins");
             let sched: String = b.get("scheduled_at");
-            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&sched) {
-                let local = dt.with_timezone(&Local);
-                body.push_str(&format!("  {} {}мин\n", local.format("%H:%M"), mins));
+            if let Ok(dt) = DateTime::parse_from_rfc3339(&sched) {
+                let time = dt.with_timezone(&Local).format("%H:%M");
+                let mins = crate::i18n::tr_args("{n} мин", lang, &count(b.get("mins")));
+                lines.push(format!("  {time}, {mins}"));
             }
-            body.push_str(&format!("  {}\n", title));
+            lines.push(format!("  {}", b.get::<String, _>("title")));
         }
         if blocks.len() > 3 {
-            body.push_str(&format!("  ...и ещё {}\n", blocks.len() - 3));
+            lines.push(format!("  {}", crate::i18n::tr_args("…и ещё {n}", lang, &count(blocks.len() as i64 - 3))));
         }
     }
     if due > 0 {
-        body.push_str(&format!("Дедлайнов сегодня: {due}"));
-        if overdue > 0 { body.push_str(&format!(" (просрочено: {overdue})")); }
-        body.push('\n');
+        let mut line = crate::i18n::tr_args("Дедлайнов сегодня: {n}", lang, &count(due));
+        if overdue > 0 {
+            line += &crate::i18n::tr_args(" (просрочено: {n})", lang, &count(overdue));
+        }
+        lines.push(line);
     }
-    if body.is_empty() {
-        body = "На сегодня ничего не запланировано.".into();
+    if lines.is_empty() {
+        lines.push(crate::i18n::tr("На сегодня ничего не запланировано.", lang));
     }
-    if !muted {
-        let lang = crate::i18n::current_lang(pool).await;
-        send_notification(app, pool, "digest", &crate::i18n::tr("Утренняя сводка", lang), body.trim()).await;
-    }
-    crate::commands::settings::set_setting(pool, "morning_digest_last", &local_today.format("%Y-%m-%d").to_string()).await.ok();
+    lines.join("\n")
 }
 
 async fn check_goals(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool) {
     let now = Utc::now();
     for goal in goals_due(pool, now).await {
-        if !muted {
-            send_notification(app, pool, "goal", &goal.name, &goal.body).await;
-        }
-        // Marked under mute too, so no batch arrives once the mute is lifted
+        push(app, pool, muted, "goal", &goal.name, &goal.body).await;
         mark_goal_notified(pool, &goal.id, &goal.period_key).await;
     }
     record_goal_snapshots(pool, now).await;
@@ -482,7 +580,8 @@ pub struct OfftrackDue {
     pub reason: OfftrackReason,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+// From the strongest to the weakest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OfftrackReason {
     // A timer is running on the task: the strongest signal, since time is being
     // recorded against work that is not happening.
@@ -521,40 +620,47 @@ pub fn offtrack_due(
     let notified: std::collections::HashMap<String, String> =
         serde_json::from_str(notified_json).unwrap_or_default();
 
-    tasks
+    let reason_of = |t: &UrgentTask| {
+        if t.tracking {
+            Some(OfftrackReason::Tracking)
+        } else if t.deadline_soon {
+            Some(OfftrackReason::DeadlineSoon)
+        } else if t.in_progress {
+            Some(OfftrackReason::InProgress)
+        } else {
+            None
+        }
+    };
+
+    // The strongest reason wins, so one notification names the task that matters most
+    // rather than whichever the query returned first.
+    let (reason, task) = tasks
         .iter()
-        // A task in the same category as the focused app is exactly what the
-        // user should be doing — never a mismatch.
         .filter(|t| t.category != app_category)
-        // A task with no category cannot be compared against one.
-        .filter(|t| !t.category.is_empty())
+        // An app rule can only name a built-in category, so a task in a category of the
+        // user's own can never match any app, and says nothing.
+        .filter(|t| crate::commands::monitor::is_known_category(&t.category))
         .filter(|t| notified.get(&t.id) != Some(&today))
-        .filter_map(|t| {
-            let reason = if t.tracking {
-                OfftrackReason::Tracking
-            } else if t.deadline_soon {
-                OfftrackReason::DeadlineSoon
-            } else if t.in_progress {
-                OfftrackReason::InProgress
-            } else {
-                return None;
-            };
-            Some(OfftrackDue {
-                task_id: t.id.clone(),
-                title: t.title.clone(),
-                task_category: t.category.clone(),
-                app: app.to_string(),
-                app_category: app_category.to_string(),
-                reason,
-            })
-        })
-        // The strongest reason wins, so one notification names the task that
-        // matters most rather than whichever the query returned first.
-        .min_by_key(|d| match d.reason {
-            OfftrackReason::Tracking => 0,
-            OfftrackReason::DeadlineSoon => 1,
-            OfftrackReason::InProgress => 2,
-        })
+        .filter_map(|t| Some((reason_of(t)?, t)))
+        .min_by_key(|(reason, _)| *reason)?;
+
+    // The app fits another task that matters at least as much: the user is at work.
+    let at_work = tasks
+        .iter()
+        .filter(|t| t.category == app_category)
+        .filter_map(reason_of)
+        .any(|r| r <= reason);
+    if at_work {
+        return None;
+    }
+    Some(OfftrackDue {
+        task_id: task.id.clone(),
+        title: task.title.clone(),
+        task_category: task.category.clone(),
+        app: app.to_string(),
+        app_category: app_category.to_string(),
+        reason,
+    })
 }
 
 fn local_midnight(now: DateTime<Utc>) -> DateTime<Utc> {
@@ -582,13 +688,10 @@ async fn check_app_limits(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool
     let today = now.with_timezone(&Local).format("%Y-%m-%d").to_string();
 
     for d in &due {
-        if !muted {
-            let lang = crate::i18n::current_lang(pool).await;
-            let body = crate::i18n::tr_args("{cat}: {mins} мин из {limit} сегодня", lang,
-                &[("cat", d.category.clone()), ("mins", d.minutes.to_string()), ("limit", d.limit.to_string())]);
-            send_notification(app, pool, "app_limit", &d.category, &body).await;
-        }
-        // Marked under mute too, or a batch would arrive once the mute is lifted.
+        let lang = crate::i18n::current_lang(pool).await;
+        let body = crate::i18n::tr_args("{cat}: {mins} мин из {limit} сегодня", lang,
+            &[("cat", d.category.clone()), ("mins", d.minutes.to_string()), ("limit", d.limit.to_string())]);
+        push(app, pool, muted, "app_limit", &d.category, &body).await;
         notified.insert(d.category.clone(), today.clone());
     }
     if let Ok(json) = serde_json::to_string(&notified) {
@@ -624,7 +727,6 @@ async fn check_offtrack(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool) 
     }
 
     let now = Utc::now();
-    let warn_hours = crate::commands::settings::get_u64_setting(pool, "deadline_warn_hours", 24).await as i64;
 
     // The focused app comes from activity_log rather than from a live provider
     // query: the provider lives inside the monitor loop and is not shared, and
@@ -638,7 +740,7 @@ async fn check_offtrack(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool) 
     let rules = crate::commands::monitor::parse_category_rules(&rules_json);
     let app_category = crate::commands::monitor::categorize_app(&focused, &rules);
 
-    let warn_at = (now + chrono::Duration::hours(warn_hours)).to_rfc3339();
+    let (warn_at, _) = warning_windows(pool, now).await;
     let Ok(rows) = sqlx::query(
         "SELECT t.id, t.title, t.category, t.status, t.deadline,
                 EXISTS(SELECT 1 FROM task_sessions s
@@ -651,7 +753,7 @@ async fn check_offtrack(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool) 
                 OR EXISTS(SELECT 1 FROM task_sessions s
                           WHERE s.task_id = t.id AND s.ended_at IS NULL))",
     )
-    .bind(&warn_at)
+    .bind(warn_at.to_rfc3339())
     .fetch_all(pool)
     .await
     else {
@@ -667,7 +769,10 @@ async fn check_offtrack(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool) 
                 title: r.get("title"),
                 category: r.get::<Option<String>, _>("category").unwrap_or_default(),
                 tracking: r.get::<i64, _>("tracking") != 0,
-                deadline_soon: deadline.is_some(),
+                // The query also returns tasks for other reasons, whenever they are due.
+                deadline_soon: deadline
+                    .and_then(|d| DateTime::parse_from_rfc3339(&d).ok())
+                    .is_some_and(|d| d <= warn_at),
                 in_progress: r.get::<String, _>("status") == "InProgress",
             }
         })
@@ -680,23 +785,21 @@ async fn check_offtrack(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool) 
         return;
     };
 
-    if !muted {
-        let lang = crate::i18n::current_lang(pool).await;
-        let key = match due.reason {
-            OfftrackReason::Tracking => "Идёт таймер задачи «{task}», а вы в {app}.",
-            OfftrackReason::DeadlineSoon => "Скоро дедлайн задачи «{task}», а вы в {app}.",
-            OfftrackReason::InProgress => "Задача «{task}» в работе, а вы в {app}.",
-        };
-        let body = crate::i18n::tr_args(
-            key,
-            lang,
-            &[
-                ("task", crate::monitor::activity::ellipsize(&due.title, crate::monitor::activity::TASK_TITLE_MAX)),
-                ("app", due.app.clone()),
-            ],
-        );
-        send_notification(app, pool, "offtrack", "Kriptag", &body).await;
-    }
+    let lang = crate::i18n::current_lang(pool).await;
+    let key = match due.reason {
+        OfftrackReason::Tracking => "Идёт таймер задачи «{task}», а вы в {app}.",
+        OfftrackReason::DeadlineSoon => "Скоро дедлайн задачи «{task}», а вы в {app}.",
+        OfftrackReason::InProgress => "Задача «{task}» в работе, а вы в {app}.",
+    };
+    let body = crate::i18n::tr_args(
+        key,
+        lang,
+        &[
+            ("task", crate::monitor::activity::ellipsize(&due.title, crate::monitor::activity::TASK_TITLE_MAX)),
+            ("app", due.app.clone()),
+        ],
+    );
+    push(app, pool, muted, "offtrack", "Kriptag", &body).await;
 
     // Marked under mute too, for the same reason as the app limits: otherwise a
     // batch would arrive the moment the mute is lifted.
@@ -830,9 +933,13 @@ pub async fn send_deadline_notification(
     app: &tauri::AppHandle,
     pool: &SqlitePool,
     task_id: &str,
+    deadline: &str,
     title: &str,
     body: &str,
 ) {
+    // Only the buttons need it.
+    #[cfg(not(target_os = "linux"))]
+    let _ = deadline;
     let lang = crate::i18n::current_lang(pool).await;
 
     #[cfg(target_os = "linux")]
@@ -841,7 +948,7 @@ pub async fn send_deadline_notification(
         crate::notifier::actions::show_with_actions(
             app.clone(),
             pool.clone(),
-            ActionTarget::Task(task_id.to_string()),
+            ActionTarget::Task { id: task_id.to_string(), deadline: deadline.to_string() },
             title,
             body,
             &[
@@ -905,23 +1012,10 @@ pub async fn send_notification_for(
     if let Some(name) = sound.platform_name() {
         builder = builder.sound(name);
     }
-    // "Silent" cannot be honoured on this path: suppressing sound needs a hint
-    // (Linux) or an explicit empty sound (Windows), and the plugin passes
-    // neither — its builder only forwards a sound NAME. Saying so in the UI is
-    // the honest option; silently doing nothing is not.
+    // On Windows no name means silence. On Linux "Silent" cannot be honoured on this
+    // path: it needs a hint, and the plugin only forwards a sound NAME. The settings say so.
     let _ = builder.show();
-    let _ = sqlx::query(
-        "INSERT INTO notification_log (id, kind, title, body, created_at, entity_type, entity_id) VALUES (?, ?, ?, ?, ?, ?, ?)"
-    )
-    .bind(uuid::Uuid::new_v4().to_string())
-    .bind(kind)
-    .bind(title)
-    .bind(body)
-    .bind(Utc::now().to_rfc3339())
-    .bind(entity_type)
-    .bind(entity_id)
-    .execute(pool)
-    .await;
+    log_notification(pool, kind, title, body, entity_type, entity_id).await;
 }
 
 #[cfg(test)]
@@ -1146,7 +1240,11 @@ mod tests {
         let fresh = insert_block(&pool, "свежий", &(now - chrono::Duration::minutes(1)).to_rfc3339(), false).await;
         insert_block(&pool, "протухший", &(now - chrono::Duration::minutes(120)).to_rfc3339(), false).await;
 
-        mark_block_notified(&pool, &fresh).await;
+        let at: String = sqlx::query_scalar("SELECT scheduled_at FROM tasks WHERE id = ?").bind(&fresh).fetch_one(&pool).await.unwrap();
+        // A write that comes late, for a time the block no longer has, changes nothing.
+        mark_block_notified(&pool, &fresh, "2020-01-01T00:00:00+00:00").await;
+        assert_eq!(blocks_due(&pool, now, 10).await.len(), 1);
+        mark_block_notified(&pool, &fresh, &at).await;
         sweep_stale_blocks(&pool, now, 10).await;
 
         // after marking and the sweep, no candidates remain
@@ -1257,8 +1355,10 @@ mod tests {
         let now = Utc::now();
         let id = insert_note(&pool, "заметка", Some(&(now - chrono::Duration::minutes(1)).to_rfc3339()), false).await;
 
+        let due = note_reminders_due(&pool, now).await;
+        mark_reminder_notified(&pool, &id, "2020-01-01T00:00:00+00:00").await;
         assert_eq!(note_reminders_due(&pool, now).await.len(), 1);
-        mark_reminder_notified(&pool, &id).await;
+        mark_reminder_notified(&pool, &id, &due[0].reminder_at).await;
         assert!(note_reminders_due(&pool, now).await.is_empty());
     }
 
@@ -1268,6 +1368,7 @@ mod tests {
         let pool = test_pool().await;
         let now = Utc::now();
 
+        crate::commands::settings::set_setting(&pool, "language", "ru").await.unwrap();
         let p = create_project_impl(&pool, CreateProject {
             name: "Спорт".into(), color: "".into(), target_date: None,
         }).await.unwrap();
@@ -1388,6 +1489,79 @@ mod tests {
         let mut t = urgent("t1", "Work");
         t.in_progress = false;
         assert_eq!(offtrack_due(&[t], "anki", "Study", "", now), None);
+    }
+
+    #[test]
+    fn a_category_of_the_users_own_is_not_a_mismatch() {
+        let custom = urgent("t1", "7b0c1a52-0d3e-4c55-9f5e-0a4b1f0c9d11");
+        assert_eq!(offtrack_due(&[custom], "calc", "Work", "", Utc::now()), None);
+    }
+
+    #[test]
+    fn working_on_one_urgent_task_is_not_a_fault() {
+        let now = Utc::now();
+        let mut tracked = urgent("t1", "Work");
+        tracked.tracking = true;
+        let other = urgent("t2", "Study");
+        assert_eq!(offtrack_due(&[tracked.clone(), other.clone()], "kitty", "Work", "", now), None);
+        assert_eq!(offtrack_due(&[urgent("t1", "Work"), other.clone()], "kitty", "Work", "", now), None);
+        // A weaker reason does not excuse from a stronger one.
+        assert!(offtrack_due(&[tracked, other], "anki", "Study", "", now).is_some());
+    }
+
+    #[test]
+    fn the_warning_tells_the_time_that_is_left() {
+        use crate::i18n::Lang::Ru;
+        let left = |secs| time_left(chrono::Duration::seconds(secs), Ru);
+        assert_eq!(left(24 * 3600 - 30), "Дедлайн через 24 ч");
+        assert_eq!(left(3 * 3600 - 20), "Дедлайн через 3 ч");
+        assert_eq!(left(600), "Дедлайн через 10 мин");
+        assert_eq!(left(3600 - 5), "Дедлайн через 60 мин");
+    }
+
+    #[tokio::test]
+    async fn an_absurd_warning_setting_does_not_end_the_scheduler() {
+        let pool = test_pool().await;
+        for key in ["deadline_warn_hours", "deadline_warn_minutes"] {
+            crate::commands::settings::set_setting(&pool, key, "18446744073709551615").await.unwrap();
+        }
+        let now = Utc::now();
+        let (early, late) = warning_windows(&pool, now).await;
+        assert!(early > late && late > now);
+    }
+
+    #[tokio::test]
+    async fn a_finished_block_lifts_its_pause() {
+        let pool = test_pool().await;
+        let now = Utc::now();
+        let id = insert_block(&pool, "блок", &(now - chrono::Duration::minutes(5)).to_rfc3339(), true).await;
+        let source = format!("{BLOCK_SOURCE}{id}");
+        let end = now + chrono::Duration::minutes(25);
+        crate::notifier::mute::pause_for(&pool, &source, end).await;
+        release_finished_blocks(&pool, now).await;
+        assert_eq!(crate::notifier::mute::quiet_until(&pool).await, Some(end), "блок ещё идёт");
+        sqlx::query("UPDATE tasks SET scheduled_mins = 60").execute(&pool).await.unwrap();
+        release_finished_blocks(&pool, now).await;
+        assert_eq!(crate::notifier::mute::quiet_until(&pool).await, Some(end + chrono::Duration::minutes(30)));
+        sqlx::query("UPDATE tasks SET status = 'Done', hidden = 1").execute(&pool).await.unwrap();
+        release_finished_blocks(&pool, now).await;
+        assert_eq!(crate::notifier::mute::quiet_until(&pool).await, None);
+    }
+
+    #[tokio::test]
+    async fn the_digest_skips_the_archive_and_speaks_the_language() {
+        use crate::i18n::Lang;
+        let pool = test_pool().await;
+        let now = fixed_now(9, 0);
+        let at = (now - chrono::Duration::hours(1)).to_rfc3339();
+        for (id, status) in [("t1", "Todo"), ("t2", "Archived")] {
+            sqlx::query("INSERT INTO tasks (id, title, status, deadline, scheduled_at, scheduled_mins, created_at, updated_at) VALUES (?, 'report', ?, ?, ?, 30, ?, ?)")
+                .bind(id).bind(status).bind(&at).bind(&at).bind(&at).bind(&at).execute(&pool).await.unwrap();
+        }
+        assert_eq!(digest_body(&pool, now, Lang::Ru).await,
+            "Запланировано блоков: 1\n  08:00, 30 мин\n  report\nДедлайнов сегодня: 1 (просрочено: 1)");
+        let en = digest_body(&pool, now, Lang::En).await;
+        assert!(!en.chars().any(|c| ('а'..='я').contains(&c)), "{en}");
     }
 
     #[test]

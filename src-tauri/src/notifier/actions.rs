@@ -47,22 +47,48 @@ pub enum NotificationAction {
     PomodoroStop,
 }
 
+/// The button belongs to a date that has since changed.
+const STALE: &str = "Срок уже изменился, а кнопка относилась к прежнему.";
+
+// To the whole minute, as the editors store it.
+fn in_an_hour(from: chrono::DateTime<chrono::Utc>) -> chrono::DateTime<chrono::Utc> {
+    use chrono::Timelike;
+    let next = from + chrono::Duration::hours(1);
+    next.with_second(0).and_then(|t| t.with_nanosecond(0)).unwrap_or(next)
+}
+
 /// Applies the action to a task. Kept separate from the D-Bus plumbing so the
 /// behaviour can be unit-tested: the plumbing needs a live session bus, this does
 /// not.
 ///
-/// "Snooze" shifts the deadline by an hour from now rather than from the old
-/// deadline: the point is "remind me in an hour", and for an already-overdue task
-/// shifting from the old value could land in the past again and fire immediately.
+/// "Snooze" gives one more hour: from the deadline while it is ahead, from now once it
+/// has passed.
 ///
-/// The notified_* flags are reset because they refer to the previous deadline —
-/// the same reasoning as update_task, where without a reset the scheduler would
-/// never notify about the new date.
+/// The notified_* flags refer to the previous deadline and are set anew: a warning whose
+/// window the new deadline is already in stays silent, or it would arrive within a minute.
+///
+/// `announced` is the deadline the notification was shown for. An old notification must
+/// not act on the next run of a repeating task.
 pub async fn apply_deadline_action(
     pool: &sqlx::SqlitePool,
     task_id: &str,
+    announced: &str,
     action: NotificationAction,
 ) -> Result<(), String> {
+    let current: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT deadline FROM tasks WHERE id = ? AND hidden = 0 AND deleted_at IS NULL",
+    )
+    .bind(task_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| crate::error::AppError::from(e).to_string())?;
+    let is_ours = matches!(action, NotificationAction::TaskDone | NotificationAction::TaskSnoozeHour);
+    match current {
+        // Finished or deleted meanwhile: there is nothing left to do.
+        None if is_ours => return Ok(()),
+        Some(deadline) if is_ours && deadline.as_deref() != Some(announced) => return Err(STALE.into()),
+        _ => {}
+    }
     match action {
         NotificationAction::TaskDone => {
             // tasks.rs returns AppError; this module keeps its String contract, so
@@ -73,17 +99,25 @@ pub async fn apply_deadline_action(
                 .map_err(|e| e.to_string())
         }
         NotificationAction::TaskSnoozeHour => {
-            let next = chrono::Utc::now() + chrono::Duration::hours(1);
+            let now = chrono::Utc::now();
+            let from = chrono::DateTime::parse_from_rfc3339(announced)
+                .map_or(now, |d| d.to_utc().max(now));
+            let next = in_an_hour(from);
+            let (early_at, late_at) = crate::notifier::scheduler::warning_windows(pool, now).await;
             sqlx::query(
                 "UPDATE tasks
-                 SET deadline = ?, notified_24h = 0, notified_1h = 0, notified_deadline = 0
-                 WHERE id = ?",
+                 SET deadline = ?, notified_24h = ?, notified_1h = ?, notified_deadline = 0, updated_at = ?
+                 WHERE id = ? AND deadline = ?",
             )
             .bind(next.to_rfc3339())
+            .bind(next <= early_at)
+            .bind(next <= late_at)
+            .bind(now.to_rfc3339())
             .bind(task_id)
+            .bind(announced)
             .execute(pool)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| crate::error::AppError::from(e).to_string())?;
             Ok(())
         }
         // The other actions belong to other kinds of notification and never reach
@@ -105,29 +139,27 @@ pub async fn apply_deadline_action(
 pub async fn apply_note_action(
     pool: &sqlx::SqlitePool,
     note_id: &str,
+    announced: &str,
     action: NotificationAction,
 ) -> Result<(), String> {
-    match action {
-        NotificationAction::NoteDone => {
-            sqlx::query("UPDATE notes SET reminder_at = NULL, notified_reminder = 0 WHERE id = ?")
-                .bind(note_id)
-                .execute(pool)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(())
-        }
-        NotificationAction::NoteSnoozeHour => {
-            let next = chrono::Utc::now() + chrono::Duration::hours(1);
-            sqlx::query("UPDATE notes SET reminder_at = ?, notified_reminder = 0 WHERE id = ?")
-                .bind(next.to_rfc3339())
-                .bind(note_id)
-                .execute(pool)
-                .await
-                .map_err(|e| e.to_string())?;
-            Ok(())
-        }
-        other => Err(format!("действие {other:?} не относится к напоминанию заметки")),
-    }
+    let now = chrono::Utc::now();
+    let next = match action {
+        NotificationAction::NoteDone => None,
+        NotificationAction::NoteSnoozeHour => Some(in_an_hour(now).to_rfc3339()),
+        other => return Err(format!("действие {other:?} не относится к напоминанию заметки")),
+    };
+    let done = sqlx::query(
+        "UPDATE notes SET reminder_at = ?, notified_reminder = 0, updated_at = ?
+         WHERE id = ? AND reminder_at = ?",
+    )
+    .bind(next)
+    .bind(now.to_rfc3339())
+    .bind(note_id)
+    .bind(announced)
+    .execute(pool)
+    .await
+    .map_err(|e| crate::error::AppError::from(e).to_string())?;
+    if done.rows_affected() == 0 { Err(STALE.into()) } else { Ok(()) }
 }
 
 /// Applies an action from a pomodoro notification.
@@ -189,9 +221,30 @@ pub fn id_for_action(action: NotificationAction) -> &'static str {
 /// a note, which are rows.
 #[derive(Clone)]
 pub enum ActionTarget {
-    Task(String),
-    Note(String),
+    /// The deadline and the reminder are the ones announced, as the DB spells them.
+    Task { id: String, deadline: String },
+    Note { id: String, reminder_at: String },
     Pomodoro,
+}
+
+// The notification is closed by the press, so a refusal needs one of its own: otherwise the
+// user believes the task is done.
+#[cfg(target_os = "linux")]
+async fn report_failure(app: &tauri::AppHandle, pool: &sqlx::SqlitePool, error: &str, kind: &str, entity: &str, id: &str) {
+    let lang = crate::i18n::current_lang(pool).await;
+    let title = crate::i18n::tr("Действие не выполнено", lang);
+    let body = localized_error(error, lang);
+    crate::notifier::scheduler::send_notification_for(app, pool, kind, &title, &body, Some(entity), Some(id)).await;
+}
+
+// AppError puts a Russian prefix before the technical detail; only the prefix is ours.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn localized_error(error: &str, lang: crate::i18n::Lang) -> String {
+    let tr = crate::i18n::tr;
+    match error.split_once(": ") {
+        Some((prefix, detail)) => format!("{}: {detail}", tr(prefix, lang)),
+        None => tr(error, lang),
+    }
 }
 
 /// Shows a deadline notification carrying buttons and waits for a click in a
@@ -241,15 +294,19 @@ pub fn show_with_actions(
             // work is handed to the app's runtime rather than blocking here.
             tauri::async_runtime::spawn(async move {
                 match target {
-                    ActionTarget::Task(id) => {
-                        let _ = apply_deadline_action(&pool, &id, action).await;
+                    ActionTarget::Task { id, deadline } => {
+                        if let Err(e) = apply_deadline_action(&pool, &id, &deadline, action).await {
+                            report_failure(&app, &pool, &e, "deadline", "task", &id).await;
+                        }
                         // The lists are refreshed by the same event the quick-capture
                         // window uses: the section may not even be mounted, while the
                         // store is shared.
                         let _ = app.emit("task-created", ());
                     }
-                    ActionTarget::Note(id) => {
-                        let _ = apply_note_action(&pool, &id, action).await;
+                    ActionTarget::Note { id, reminder_at } => {
+                        if let Err(e) = apply_note_action(&pool, &id, &reminder_at, action).await {
+                            report_failure(&app, &pool, &e, "note_reminder", "note", &id).await;
+                        }
                         // "updated", not "created": the note already exists, only
                         // its reminder changed.
                         let _ = app.emit("note-updated", ());
@@ -298,6 +355,48 @@ mod tests {
         id
     }
 
+    // The announced date is the one in the DB unless a test says otherwise.
+    async fn press_task(pool: &sqlx::SqlitePool, id: &str, action: NotificationAction) -> Result<(), String> {
+        let at: String = sqlx::query_scalar("SELECT deadline FROM tasks WHERE id = ?").bind(id).fetch_one(pool).await.unwrap();
+        apply_deadline_action(pool, id, &at, action).await
+    }
+
+    async fn press_note(pool: &sqlx::SqlitePool, id: &str, action: NotificationAction) -> Result<(), String> {
+        let at: String = sqlx::query_scalar("SELECT reminder_at FROM notes WHERE id = ?").bind(id).fetch_one(pool).await.unwrap();
+        apply_note_action(pool, id, &at, action).await
+    }
+
+    #[tokio::test]
+    async fn snoozing_an_early_warning_never_moves_the_deadline_closer() {
+        let pool = test_pool().await;
+        let tomorrow = chrono::Utc::now() + chrono::Duration::hours(24);
+        let id = task_with_deadline(&pool, tomorrow).await;
+        press_task(&pool, &id, NotificationAction::TaskSnoozeHour).await.unwrap();
+        let deadline: String = sqlx::query_scalar("SELECT deadline FROM tasks").fetch_one(&pool).await.unwrap();
+        let moved = chrono::DateTime::parse_from_rfc3339(&deadline).unwrap().to_utc() - tomorrow;
+        assert!((59..=60).contains(&moved.num_minutes()), "{moved}");
+    }
+
+    #[tokio::test]
+    async fn an_old_notification_does_not_finish_the_next_run() {
+        let pool = test_pool().await;
+        let id = task_with_deadline(&pool, chrono::Utc::now()).await;
+        sqlx::query("UPDATE tasks SET recurrence = 'Daily'").execute(&pool).await.unwrap();
+        let announced: String = sqlx::query_scalar("SELECT deadline FROM tasks").fetch_one(&pool).await.unwrap();
+        apply_deadline_action(&pool, &id, &announced, NotificationAction::TaskDone).await.unwrap();
+        assert_eq!(apply_deadline_action(&pool, &id, &announced, NotificationAction::TaskDone).await, Err(STALE.to_string()));
+        let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM task_runs").fetch_one(&pool).await.unwrap();
+        assert_eq!(runs, 1);
+    }
+
+    #[test]
+    fn an_error_is_shown_in_the_language_of_the_interface() {
+        use crate::i18n::Lang;
+        assert_eq!(localized_error("Ошибка базы данных: disk full", Lang::En), "Database error: disk full");
+        assert_eq!(localized_error("Сначала выполните: A.", Lang::Ru), "Сначала выполните: A.");
+        assert_ne!(localized_error(STALE, Lang::En), STALE);
+    }
+
     // Only the two real buttons count. A daemon also reports "default" (the body was
     // clicked) and "__closed" — treating either as a press would complete a task the
     // user merely dismissed.
@@ -315,7 +414,7 @@ mod tests {
         let pool = test_pool().await;
         let id = task_with_deadline(&pool, chrono::Utc::now()).await;
 
-        apply_deadline_action(&pool, &id, NotificationAction::TaskDone).await.unwrap();
+        press_task(&pool, &id, NotificationAction::TaskDone).await.unwrap();
 
         let (status, hidden): (String, bool) =
             sqlx::query_as("SELECT status, hidden FROM tasks WHERE id = ?")
@@ -332,7 +431,7 @@ mod tests {
         let long_ago = chrono::Utc::now() - chrono::Duration::days(3);
         let id = task_with_deadline(&pool, long_ago).await;
 
-        apply_deadline_action(&pool, &id, NotificationAction::TaskSnoozeHour).await.unwrap();
+        press_task(&pool, &id, NotificationAction::TaskSnoozeHour).await.unwrap();
 
         let deadline: String = sqlx::query_scalar("SELECT deadline FROM tasks WHERE id = ?")
             .bind(&id).fetch_one(&pool).await.unwrap();
@@ -341,20 +440,22 @@ mod tests {
         assert!((55..=65).contains(&delta), "expected about an hour ahead, got {delta} minutes");
     }
 
-    // The flags refer to the previous deadline. Without a reset the scheduler would
-    // never notify about the new one — the very bug update_task had to fix.
+    // The new deadline is an hour ahead, inside both warning windows: only the alert at the
+    // deadline itself is still wanted.
     #[tokio::test]
-    async fn snooze_rearms_the_notifications() {
+    async fn snooze_rearms_only_what_is_still_ahead() {
         let pool = test_pool().await;
         let id = task_with_deadline(&pool, chrono::Utc::now()).await;
+        press_task(&pool, &id, NotificationAction::TaskSnoozeHour).await.unwrap();
+        let flags = || sqlx::query_as::<_, (bool, bool, bool)>("SELECT notified_24h, notified_1h, notified_deadline FROM tasks");
+        assert_eq!(flags().fetch_one(&pool).await.unwrap(), (true, true, false));
 
-        apply_deadline_action(&pool, &id, NotificationAction::TaskSnoozeHour).await.unwrap();
-
-        let (h24, h1, at): (bool, bool, bool) = sqlx::query_as(
-            "SELECT notified_24h, notified_1h, notified_deadline FROM tasks WHERE id = ?",
-        )
-        .bind(&id).fetch_one(&pool).await.unwrap();
-        assert!(!h24 && !h1 && !at, "every flag must be reset");
+        // Two days ahead every warning is still to come.
+        let id = task_with_deadline(&pool, chrono::Utc::now() + chrono::Duration::days(2)).await;
+        press_task(&pool, &id, NotificationAction::TaskSnoozeHour).await.unwrap();
+        let far: (bool, bool, bool) = sqlx::query_as("SELECT notified_24h, notified_1h, notified_deadline FROM tasks WHERE id = ?")
+            .bind(&id).fetch_one(&pool).await.unwrap();
+        assert_eq!(far, (false, false, false));
     }
 
     // A blocked task cannot be completed, and the button must not become a way around
@@ -369,7 +470,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(apply_deadline_action(&pool, &blocked, NotificationAction::TaskDone).await.is_err());
+        assert!(press_task(&pool, &blocked, NotificationAction::TaskDone).await.is_err());
 
         let status: String = sqlx::query_scalar("SELECT status FROM tasks WHERE id = ?")
             .bind(&blocked).fetch_one(&pool).await.unwrap();
@@ -415,9 +516,9 @@ mod tests {
         let pool = test_pool().await;
         let id = task_with_deadline(&pool, chrono::Utc::now()).await;
 
-        assert!(apply_deadline_action(&pool, &id, NotificationAction::NoteDone).await.is_err());
-        assert!(apply_deadline_action(&pool, &id, NotificationAction::PomodoroStop).await.is_err());
-        assert!(apply_note_action(&pool, &id, NotificationAction::TaskDone).await.is_err());
+        assert!(press_task(&pool, &id, NotificationAction::NoteDone).await.is_err());
+        assert!(press_task(&pool, &id, NotificationAction::PomodoroStop).await.is_err());
+        assert!(apply_note_action(&pool, &id, "", NotificationAction::TaskDone).await.is_err());
 
         // …and the task is untouched by any of it.
         let status: String = sqlx::query_scalar("SELECT status FROM tasks WHERE id = ?")
@@ -449,7 +550,7 @@ mod tests {
         let pool = test_pool().await;
         let id = note_with_reminder(&pool, chrono::Utc::now()).await;
 
-        apply_note_action(&pool, &id, NotificationAction::NoteDone).await.unwrap();
+        press_note(&pool, &id, NotificationAction::NoteDone).await.unwrap();
 
         let (at, notified): (Option<String>, bool) =
             sqlx::query_as("SELECT reminder_at, notified_reminder FROM notes WHERE id = ?")
@@ -466,7 +567,7 @@ mod tests {
         let long_ago = chrono::Utc::now() - chrono::Duration::days(3);
         let id = note_with_reminder(&pool, long_ago).await;
 
-        apply_note_action(&pool, &id, NotificationAction::NoteSnoozeHour).await.unwrap();
+        press_note(&pool, &id, NotificationAction::NoteSnoozeHour).await.unwrap();
 
         let (at, notified): (Option<String>, bool) =
             sqlx::query_as("SELECT reminder_at, notified_reminder FROM notes WHERE id = ?")

@@ -386,13 +386,26 @@
   }
 
   // Tags and the task link are saved immediately (no debounce).
+  // The reminder is saved on its own: a button on its notification changes it too, and
+  // sending it along with every tag would put the old time back.
+  async function saveReminder() {
+    if (!selectedId) return;
+    await noteStore.update(selectedId, {
+      reminder_at: editReminderAt ? new Date(editReminderAt).toISOString() : null,
+    });
+  }
+
+  const storedReminder = $derived(noteStore.notes.find((n) => n.id === selectedId)?.reminder_at ?? null);
+  $effect(() => {
+    editReminderAt = storedReminder ? toLocalInput(storedReminder) : "";
+  });
+
   async function saveMeta() {
     if (!selectedId) return;
     await noteStore.update(selectedId, {
       tags: editTags,
       linked_task_id: editLinkedTaskId,
       project_id: editProjectId,
-      reminder_at: editReminderAt ? new Date(editReminderAt).toISOString() : null,
     });
   }
 
@@ -1228,9 +1241,9 @@ ${bodyHtml}
           <label class="meta-label">
             <span>{t("Напоминание")}</span>
             <span class="meta-reminder">
-              <input type="datetime-local" bind:value={editReminderAt} onchange={saveMeta} />
+              <input type="datetime-local" bind:value={editReminderAt} onchange={saveReminder} />
               {#if editReminderAt}
-                <button class="btn-icon" title={t("Убрать напоминание")} aria-label={t("Убрать напоминание")} onclick={() => { editReminderAt = ""; saveMeta(); }}><Icon name="x" size={14} /></button>
+                <button class="btn-icon" title={t("Убрать напоминание")} aria-label={t("Убрать напоминание")} onclick={() => { editReminderAt = ""; saveReminder(); }}><Icon name="x" size={14} /></button>
               {/if}
             </span>
           </label>

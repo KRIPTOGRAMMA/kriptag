@@ -85,6 +85,33 @@ fn en(key: &str) -> Option<&'static str> {
         "Идёт таймер задачи «{task}», а вы в {app}." => "The timer for \"{task}\" is running, but you are in {app}.",
         "Скоро дедлайн задачи «{task}», а вы в {app}." => "\"{task}\" is due soon, but you are in {app}.",
         "Задача «{task}» в работе, а вы в {app}." => "\"{task}\" is in progress, but you are in {app}.",
+        "Запланировано блоков: {n}" => "Blocks planned: {n}",
+        "…и ещё {n}" => "…and {n} more",
+        "Дедлайнов сегодня: {n}" => "Due today: {n}",
+        "На сегодня ничего не запланировано." => "Nothing is planned for today.",
+        "{n} мин" => "{n} min",
+        "{n} задач" => "{n} tasks",
+        "Цель недели выполнена: {parts} 🎉" => "Weekly goal reached: {parts} 🎉",
+        "Цель месяца выполнена: {parts} 🎉" => "Monthly goal reached: {parts} 🎉",
+        // --- Notifications: after a pause ---
+        "Наступили дедлайны: {n}. Список в центре уведомлений." =>
+            "Deadlines reached: {n}. See the list in the notification centre.",
+        "Напоминаний о заметках: {n}. Список в центре уведомлений." =>
+            "Note reminders: {n}. See the list in the notification centre.",
+        // --- Notifications: a button that could not do its job ---
+        "Действие не выполнено" => "Action failed",
+        "Срок уже изменился, а кнопка относилась к прежнему." =>
+            "The date has changed since; the button was for the previous one.",
+        "Ошибка базы данных" => "Database error",
+        // --- Notifications: advice ---
+        "Пора сделать перерыв" => "Time for a break",
+        "Ты работаешь без перерыва уже {n} мин. Встань, разомнись :)" =>
+            "You have been working for {n} min without a break. Get up and stretch :)",
+        "Просроченных задач уже {n}. Загляни в список и разбери завалы." =>
+            "Overdue tasks: {n}. Have a look at the list and clear the backlog.",
+        "Уже {n} дн. подряд задачи остаются несделанными. Может, пересмотреть план?" =>
+            "Tasks have been left undone for {n} days in a row. Time to rethink the plan?",
+        "Проверка звука" => "Sound check",
         // --- Notifications: activity ---
         "Вы отсутствовали {n} мин. Продолжим задачу «{task}» или сделаем перерыв?" =>
             "You were away for {n} min. Continue the task “{task}” or take a break?",
@@ -235,6 +262,7 @@ mod tests {
             "Дедлайн через {n} ч",
             "Дедлайн через {n} мин",
             "Начался блок (до {time})",
+            // Passed to `announce` as arguments, so the guard below does not see them.
             "Помодоро запущено: {n} минут работы",
             "Перерыв {n} минут — отдохни",
             "Перерыв окончен: {n} минут работы",
@@ -278,6 +306,10 @@ mod tests {
             include_str!("status.rs"),
             include_str!("notifier/scheduler.rs"),
             include_str!("notifier/pomodoro.rs"),
+            include_str!("notifier/actions.rs"),
+            include_str!("notifier/nudge.rs"),
+            include_str!("notifier/triggers.rs"),
+            include_str!("notifier/sound.rs"),
             include_str!("monitor/activity.rs"),
             include_str!("lib.rs"),
             // the context that goes into the AI prompt uses the same dictionary

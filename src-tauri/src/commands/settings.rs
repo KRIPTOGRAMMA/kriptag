@@ -146,6 +146,9 @@ fn default_seven() -> u64 { 7 }
 fn default_true() -> bool { true }
 
 // The sentinel for an indefinite notification pause.
+/// A month is far more notice than anyone needs; much larger numbers overflow a date.
+pub const MAX_WARN_HOURS: u64 = 720;
+
 pub const QUIET_FOREVER: &str = "9999-12-31T00:00:00+00:00";
 
 // Shape-only check for settings values the frontend owns the schema of. The
@@ -389,13 +392,13 @@ pub async fn save_settings(
     // this copy was read when the page opened: writing it back would switch the mode
     // back and lift a pause the user has just set. See set_work_mode.
     set_setting(pool.inner(), "onboarding_complete", if settings.onboarding_complete { "true" } else { "false" }).await?;
-    set_setting(pool.inner(), "deadline_warn_hours", &settings.deadline_warn_hours.max(1).to_string()).await?;
+    set_setting(pool.inner(), "deadline_warn_hours", &settings.deadline_warn_hours.clamp(1, MAX_WARN_HOURS).to_string()).await?;
     set_setting(pool.inner(), "deadline_warn_minutes", &settings.deadline_warn_minutes.clamp(1, 1440).to_string()).await?;
     set_setting(pool.inner(), "idle_notify_min_mins", &settings.idle_notify_min_mins.max(1).to_string()).await?;
     set_setting(pool.inner(), "pomodoro_work_mins", &settings.pomodoro_work_mins.clamp(1, 120).to_string()).await?;
     set_setting(pool.inner(), "pomodoro_break_mins", &settings.pomodoro_break_mins.clamp(1, 60).to_string()).await?;
     // 0 means off; otherwise at least 20 minutes so it does not spam
-    set_setting(pool.inner(), "nudge_after_mins", &(if settings.nudge_after_mins == 0 { 0 } else { settings.nudge_after_mins.max(20) }).to_string()).await?;
+    set_setting(pool.inner(), "nudge_after_mins", &(if settings.nudge_after_mins == 0 { 0 } else { settings.nudge_after_mins.clamp(20, 1440) }).to_string()).await?;
     // Theme: mode plus colour overrides (an empty string means the CSS default)
     let theme_mode = match settings.theme_mode.as_str() { "light" | "dark" | "system" => settings.theme_mode.as_str(), _ => "system" };
     set_setting(pool.inner(), "theme_mode", theme_mode).await?;

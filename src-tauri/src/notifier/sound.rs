@@ -38,14 +38,20 @@ impl NotifySound {
         }
     }
 
-    /// The platform's own name for this sound, or None to let the system decide.
+    /// The platform's own name for this sound, or None: "let the system decide" everywhere
+    /// but on Windows, where it means silence.
     ///
     /// Silent returns None as well: suppressing sound needs a different mechanism
-    /// per platform (a hint on Linux, an empty sound on Windows) and is handled
+    /// per platform (a hint on Linux, no name on Windows) and is handled
     /// by the caller, not by naming a silent sound that does not exist.
     pub fn platform_name(self) -> Option<&'static str> {
         match self {
-            NotifySound::System | NotifySound::Silent => None,
+            // The toast library reads a missing name as a request for silence.
+            #[cfg(target_os = "windows")]
+            NotifySound::System => Some("Default"),
+            #[cfg(not(target_os = "windows"))]
+            NotifySound::System => None,
+            NotifySound::Silent => None,
 
             // freedesktop sound-naming spec; verified present in
             // /usr/share/sounds/freedesktop/stereo.
@@ -90,19 +96,25 @@ impl NotifySound {
 /// will never actually hear. The key comes from the caller, not from the stored
 /// setting — otherwise nothing could be auditioned before saving.
 #[tauri::command]
-pub fn preview_notify_sound(app: tauri::AppHandle, sound: String) {
+pub async fn preview_notify_sound(
+    app: tauri::AppHandle,
+    pool: tauri::State<'_, sqlx::SqlitePool>,
+    sound: String,
+) -> crate::error::AppResult<()> {
     use tauri_plugin_notification::NotificationExt;
 
+    let lang = crate::i18n::current_lang(pool.inner()).await;
     let chosen = NotifySound::from_setting(&sound);
     let mut builder = app
         .notification()
         .builder()
         .title("Kriptag")
-        .body("Проверка звука");
+        .body(crate::i18n::tr("Проверка звука", lang));
     if let Some(name) = chosen.platform_name() {
         builder = builder.sound(name);
     }
     let _ = builder.show();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -137,8 +149,9 @@ mod tests {
     }
 
     #[test]
-    fn system_and_silent_name_no_sound() {
-        assert_eq!(NotifySound::System.platform_name(), None);
+    fn system_and_silent_differ_where_no_name_means_silence() {
+        let system = if cfg!(target_os = "windows") { Some("Default") } else { None };
+        assert_eq!(NotifySound::System.platform_name(), system);
         assert_eq!(NotifySound::Silent.platform_name(), None);
         assert!(NotifySound::Silent.is_silent());
         assert!(!NotifySound::System.is_silent());
