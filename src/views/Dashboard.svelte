@@ -132,8 +132,9 @@
   const categoryMax = $derived(Math.max(1, ...categoryRows.map(d => d.count)));
 
   function pct(active: number, idle: number): number | null {
-    const total = active + idle;
-    return total > 0 ? Math.round((active / total) * 100) : null;
+    // No idle time at all usually means it cannot be measured here (basic tracking), and
+    // then "100%" would be a made-up figure.
+    return idle > 0 ? Math.round((active / (active + idle)) * 100) : null;
   }
 
   // --- The year in squares: completed tasks by local day ---

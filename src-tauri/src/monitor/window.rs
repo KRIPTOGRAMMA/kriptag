@@ -67,10 +67,13 @@ impl WindowProvider for HyprlandProvider {
     }
 
     // One request per connection: that is how the hyprctl protocol works. The
-    // socket is local and the call happens once per log_interval_secs tick, so
+    // socket is local and the call happens a few times a minute, so
     // the cost is nil.
     fn current_window(&self) -> Option<WindowInfo> {
         let mut stream = UnixStream::connect(&self.socket).ok()?;
+        let patience = Some(std::time::Duration::from_secs(1));
+        stream.set_read_timeout(patience).ok()?;
+        stream.set_write_timeout(patience).ok()?;
         stream.write_all(b"j/activewindow").ok()?;
         let mut raw = String::new();
         stream.read_to_string(&mut raw).ok()?;

@@ -819,7 +819,7 @@ export const EN: Record<string, string> = {
   "ч": "h",
   "мес": "mo",
   "Время в браузере по сайтам": "Browser time by site",
-  "Читает заголовки окон браузера, а сохраняет только домен, например github.com. Название вкладки и поисковый запрос не сохраняются никогда": "Reads browser window titles but stores only the domain, such as github.com. Tab names and search queries are never stored",
+  "Читает заголовки окон браузера, а сохраняет только домен, например github.com. Название вкладки и поисковый запрос не сохраняются никогда. Приватное окно пропускается, если браузер пишет об этом в заголовке": "Reads browser window titles but stores only the domain, such as github.com. Tab names and search queries are never stored. A private window is skipped if the browser says so in its title",
   "Собранные домены": "Collected domains",
   "Забыть": "Forget",
   "Категории приложений": "App categories",

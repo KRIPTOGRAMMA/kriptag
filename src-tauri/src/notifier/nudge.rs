@@ -8,17 +8,21 @@ use crate::notifier::scheduler::send_notification;
 const CHECK_EVERY_SECS: u64 = 300; // once every 5 minutes
 const LOOKBACK_HOURS: i64 = 4;     // how much history we scan for the "continuous tail"
 
+/// A hole in the log this long is a break as well: the laptop slept, or the app was off.
+const BREAK_SECS: i64 = 300;
+
 // Pure logic: the continuous "active tail" in seconds. We walk from the end (the
-// most recent rows) summing Active entries until an Idle one breaks the run.
-// rows are sorted by time ascending.
-pub fn trailing_active_secs(rows: &[(String, i64)]) -> i64 {
+// most recent rows) summing Active entries until another state or a hole breaks the run.
+// rows are (state, duration, end as unix seconds), sorted by time ascending.
+pub fn trailing_active_secs(rows: &[(String, i64, i64)]) -> i64 {
     let mut total = 0;
-    for (state, dur) in rows.iter().rev() {
-        if state == "Active" {
-            total += *dur;
-        } else {
+    let mut next_start = None;
+    for (state, dur, end) in rows.iter().rev() {
+        if state != "Active" || next_start.is_some_and(|s: i64| s - end > BREAK_SECS) {
             break;
         }
+        total += *dur;
+        next_start = Some(end - dur);
     }
     total
 }
@@ -52,8 +56,8 @@ pub fn start_nudger(app: tauri::AppHandle, pool: SqlitePool, work_mode: Arc<Mute
             }
 
             let cutoff = (chrono::Utc::now() - chrono::Duration::hours(LOOKBACK_HOURS)).to_rfc3339();
-            let rows: Vec<(String, i64)> = match sqlx::query(
-                "SELECT state, duration_secs FROM activity_log
+            let rows: Vec<(String, i64, i64)> = match sqlx::query(
+                "SELECT state, duration_secs, COALESCE(CAST(strftime('%s', timestamp) AS INTEGER), 0) AS ended FROM activity_log
                  WHERE timestamp >= ? ORDER BY timestamp ASC"
             )
             .bind(&cutoff)
@@ -61,7 +65,7 @@ pub fn start_nudger(app: tauri::AppHandle, pool: SqlitePool, work_mode: Arc<Mute
             .await
             {
                 Ok(rows) => rows.into_iter()
-                    .map(|r| (r.get::<String, _>("state"), r.get::<i64, _>("duration_secs")))
+                    .map(|r| (r.get::<String, _>("state"), r.get::<i64, _>("duration_secs"), r.get::<i64, _>("ended")))
                     .collect(),
                 Err(_) => continue,
             };
@@ -85,8 +89,18 @@ pub fn start_nudger(app: tauri::AppHandle, pool: SqlitePool, work_mode: Arc<Mute
 mod tests {
     use super::*;
 
-    fn r(state: &str, dur: i64) -> (String, i64) {
-        (state.to_string(), dur)
+    // Rows one right after another.
+    fn log(rows: &[(&str, i64)]) -> Vec<(String, i64, i64)> {
+        let mut end = 0;
+        rows.iter().map(|(s, d)| { end += d; (s.to_string(), *d, end) }).collect()
+    }
+
+    #[test]
+    fn a_night_asleep_is_a_break() {
+        let mut rows = log(&[("Active", 3600), ("Active", 60)]);
+        assert_eq!(trailing_active_secs(&rows), 3660);
+        rows[1].2 += 8 * 3600;
+        assert_eq!(trailing_active_secs(&rows), 60);
     }
 
     #[test]
@@ -96,20 +110,20 @@ mod tests {
 
     #[test]
     fn sums_only_trailing_active() {
-        let rows = vec![r("Active", 60), r("Idle", 60), r("Active", 60), r("Active", 60)];
+        let rows = log(&[("Active", 60), ("Idle", 60), ("Active", 60), ("Active", 60)]);
         // the tail: two Active entries of 60 each -> 120; the preceding Idle breaks it
         assert_eq!(trailing_active_secs(&rows), 120);
     }
 
     #[test]
     fn idle_at_end_breaks_immediately() {
-        let rows = vec![r("Active", 60), r("Active", 60), r("Idle", 60)];
+        let rows = log(&[("Active", 60), ("Active", 60), ("Idle", 60)]);
         assert_eq!(trailing_active_secs(&rows), 0);
     }
 
     #[test]
     fn all_active_sums_all() {
-        let rows = vec![r("Active", 90), r("Active", 90), r("Active", 90)];
+        let rows = log(&[("Active", 90), ("Active", 90), ("Active", 90)]);
         assert_eq!(trailing_active_secs(&rows), 270);
     }
 }

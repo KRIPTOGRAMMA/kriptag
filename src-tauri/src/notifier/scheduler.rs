@@ -557,13 +557,22 @@ pub fn offtrack_due(
         })
 }
 
+fn local_midnight(now: DateTime<Utc>) -> DateTime<Utc> {
+    now.with_timezone(&Local)
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .and_then(|t| t.and_local_timezone(Local).earliest())
+        .map_or(now, |t| t.with_timezone(&Utc))
+}
+
 async fn check_app_limits(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool) {
     let now = Utc::now();
     let limits_json = crate::commands::settings::get_setting(pool, "app_limits").await.unwrap_or_default();
     let limits = crate::commands::monitor::parse_app_limits(&limits_json);
     if limits.is_empty() { return; }
 
-    let Ok(usage) = crate::commands::monitor::get_app_category_time_impl(pool, 1).await else { return; };
+    // Since local midnight: the message says "today".
+    let Ok(usage) = crate::commands::monitor::category_time_since(pool, local_midnight(now)).await else { return; };
     let notified_json = crate::commands::settings::get_setting(pool, "app_limits_notified").await.unwrap_or_default();
     let due = limits_due(&limits, &usage, &notified_json, now);
     if due.is_empty() { return; }
@@ -1197,6 +1206,20 @@ mod tests {
         assert_eq!(focused_app(&pool, now).await, None);
         log("browser", 2).execute(&pool).await.unwrap();
         assert_eq!(focused_app(&pool, now).await.as_deref(), Some("browser"));
+    }
+
+    #[tokio::test]
+    async fn last_evening_does_not_use_up_the_limit_of_today() {
+        use chrono::TimeZone;
+        let pool = test_pool().await;
+        let now = Local.with_ymd_and_hms(2026, 7, 20, 8, 0, 0).unwrap().to_utc();
+        for (hours_ago, secs) in [(11, 4200), (1, 600)] {
+            sqlx::query("INSERT INTO activity_log (timestamp, state, app, duration_secs) VALUES (?, 'Active', 'game', ?)")
+                .bind((now - chrono::Duration::hours(hours_ago)).to_rfc3339()).bind(secs)
+                .execute(&pool).await.unwrap();
+        }
+        let usage = crate::commands::monitor::category_time_since(&pool, local_midnight(now)).await.unwrap();
+        assert_eq!(usage.iter().map(|u| u.minutes).collect::<Vec<_>>(), [10]);
     }
 
     #[tokio::test]

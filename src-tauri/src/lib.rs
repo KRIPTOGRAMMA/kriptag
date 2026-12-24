@@ -52,15 +52,21 @@ fn is_wayland() -> bool {
 pub struct ExtendedTracking(pub bool, pub &'static str);
 
 #[tauri::command]
-fn get_tracking_mode(mode: tauri::State<'_, ExtendedTracking>) -> &'static str {
-    if mode.0 { "extended" } else { "basic" }
+fn get_tracking_mode(
+    mode: tauri::State<'_, ExtendedTracking>,
+    tracker: tauri::State<'_, Arc<monitor::activity::ActivityTracker>>,
+) -> &'static str {
+    if mode.0 && !tracker.source_lost() { "extended" } else { "basic" }
 }
 
 // The system idle source that answered, e.g. "ext-idle-notify". None in basic
 // mode: there is nothing to name.
 #[tauri::command]
-fn get_tracking_source(mode: tauri::State<'_, ExtendedTracking>) -> Option<&'static str> {
-    if mode.0 { Some(mode.1) } else { None }
+fn get_tracking_source(
+    mode: tauri::State<'_, ExtendedTracking>,
+    tracker: tauri::State<'_, Arc<monitor::activity::ActivityTracker>>,
+) -> Option<&'static str> {
+    if mode.0 && !tracker.source_lost() { Some(mode.1) } else { None }
 }
 
 // The name of the active-window provider, if capability detection found a working one.

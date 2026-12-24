@@ -1,4 +1,6 @@
 pub mod activity;
+pub mod clock;
+pub mod recorder;
 
 // Shared by every system idle source (wayland_idle, windows_idle, x11_idle), so
 // that "extended mode" means the same precision on every OS rather than three

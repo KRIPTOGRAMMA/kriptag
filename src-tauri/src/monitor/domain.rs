@@ -24,8 +24,31 @@ const BROWSER_CLASSES: &[&str] = &[
 
 pub fn is_browser(app_class: &str) -> bool {
     let lower = app_class.to_ascii_lowercase();
-    BROWSER_CLASSES.iter().any(|b| lower.contains(b))
+    // "org.mozilla.firefox" is named by its last part; "firefox-esr" is a variant of
+    // "firefox", while "zenity" is not one of "zen".
+    let name = lower.rsplit('.').next().unwrap_or(&lower);
+    BROWSER_CLASSES.iter().any(|b| {
+        name.strip_prefix(b).is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '_', ' ']))
+    })
 }
+
+// How browsers mark a private window in its title. The browser itself keeps no trace of
+// what was open there, and neither do we.
+const PRIVATE_MARKERS: &[&str] = &[
+    "private browsing", "private window", "(private)", "[private]", "incognito", "inprivate",
+    "приватный просмотр", "приватное окно", "инкогнито",
+];
+
+// Endings a bare word may have to count as a site. A word with a dot is far more often a
+// file or a person's name ("contract.pdf", "john.smith", "Node.js") than an address, so
+// only common endings are taken, without those that are also file extensions (sh, py, pl,
+// md, rs, zip) or English words (it, is, in, me, to). An explicit https:// address is
+// taken with any ending.
+const KNOWN_TLDS: &[&str] = &[
+    "com", "org", "net", "edu", "gov", "io", "dev", "app", "info", "biz", "online", "site",
+    "ru", "su", "ua", "by", "kz", "uz", "kg", "ge", "eu", "de", "fr", "uk", "es", "nl", "cz",
+    "se", "fi", "dk", "ch", "pt", "gr", "tr", "jp", "cn", "kr", "br", "ca", "au", "nz", "tv",
+];
 
 // Whether something looks like a domain name. Deliberately strict: Latin
 // letters, digits, hyphens and dots; at least one dot; a TLD of two letters or
@@ -67,6 +90,11 @@ fn normalize(host: &str) -> String {
 /// that window's time simply stays counted as "browser" with no per-site
 /// breakdown.
 pub fn domain_from_title(title: &str) -> Option<String> {
+    let lower = title.to_lowercase();
+    if PRIVATE_MARKERS.iter().any(|m| lower.contains(m)) {
+        return None;
+    }
+
     // An explicit URL in the title is the most reliable case.
     for token in title.split_whitespace() {
         let t = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != ':' && c != '/' && c != '.' && c != '-');
@@ -85,7 +113,8 @@ pub fn domain_from_title(title: &str) -> Option<String> {
         let token = raw.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-');
         // Strip the path and query: "example.com/a/b" -> "example.com"
         let host = token.split('/').next().unwrap_or(token);
-        if looks_like_domain(host) {
+        let tld = host.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        if looks_like_domain(host) && KNOWN_TLDS.contains(&tld.as_str()) {
             return Some(normalize(host));
         }
     }
@@ -139,14 +168,32 @@ mod tests {
         assert_eq!(domain_from_title("файл.txt открыт"), None);
     }
 
-    // A Latin filename with a TLD-like extension is a known limitation of the
-    // heuristic, and a deliberate one: titles are parsed ONLY for browsers
-    // (is_browser), where a filename like "report.com" is virtually unheard of,
-    // and tightening the check to a list of real TLDs would mean keeping that
-    // list in the code and updating it.
+    #[test]
+    fn files_people_and_products_are_not_sites() {
+        for title in ["contract-ivanov.pdf — Mozilla Firefox", "john.smith - Slack", "Node.js docs", "README.md", "setup.sh · repo"] {
+            assert_eq!(domain_from_title(title), None, "{title}");
+        }
+        // An explicit address is one with any ending.
+        assert_eq!(domain_from_title("https://crates.rs/x").as_deref(), Some("crates.rs"));
+    }
+
+    // Known limitation: a file whose name ends like a site cannot be told from one.
     #[test]
     fn known_limitation_file_like_names_in_browser_titles() {
         assert_eq!(domain_from_title("report.com открыт").as_deref(), Some("report.com"));
+    }
+
+    #[test]
+    fn private_windows_leave_no_trace() {
+        for title in [
+            "example.com — Mozilla Firefox Private Browsing",
+            "example.com — Приватный просмотр Mozilla Firefox",
+            "https://example.com - Google Chrome (Incognito)",
+            "example.com – Google Chrome (Инкогнито)",
+            "example.com - [InPrivate] - Microsoft Edge",
+        ] {
+            assert_eq!(domain_from_title(title), None, "{title}");
+        }
     }
 
     #[test]
@@ -155,6 +202,12 @@ mod tests {
         assert!(is_browser("Firefox"));
         assert!(is_browser("google-chrome"));
         assert!(is_browser("Brave-Browser"));
+        for class in ["org.mozilla.firefox", "firefox-esr", "app.zen_browser.zen", "zen-browser", "vivaldi-stable", "chromium-browser"] {
+            assert!(is_browser(class), "{class}");
+        }
+        for class in ["zenity", "zenmap", "org.zenmap.Zenmap", "operator", "my-opera-player"] {
+            assert!(!is_browser(class), "{class}");
+        }
         // not browsers — their titles are not parsed at all
         assert!(!is_browser("kitty"));
         assert!(!is_browser("code"));

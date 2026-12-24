@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{wl_registry, wl_seat};
-use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::ext::idle_notify::v1::client::{
     ext_idle_notification_v1::{self, ExtIdleNotificationV1},
     ext_idle_notifier_v1::ExtIdleNotifierV1,
@@ -111,11 +111,17 @@ pub fn start(tracker: Arc<ActivityTracker>) -> bool {
         Ok(s) => s,
         Err(_) => return false,
     };
-    let notifier: ExtIdleNotifierV1 = match globals.bind(&qh, 1..=1, ()) {
+    let notifier: ExtIdleNotifierV1 = match globals.bind(&qh, 1..=2, ()) {
         Ok(n) => n,
         Err(_) => return false, // a compositor without ext-idle-notify-v1
     };
-    let _notification = notifier.get_idle_notification(TIMEOUT_MS, &seat, &qh, ());
+    // Version 2 can report input alone. The older request obeys idle inhibitors, so while a
+    // video plays the user counts as present even after leaving the room.
+    let _notification = if notifier.version() >= 2 {
+        notifier.get_input_idle_notification(TIMEOUT_MS, &seat, &qh, ())
+    } else {
+        notifier.get_idle_notification(TIMEOUT_MS, &seat, &qh, ())
+    };
 
     let system_active = Arc::new(AtomicBool::new(true));
     let mut state = IdleState {
@@ -125,13 +131,24 @@ pub fn start(tracker: Arc<ActivityTracker>) -> bool {
 
     // The Wayland event loop: a blocking dispatch that lives for the whole run.
     std::thread::spawn(move || {
-        while queue.blocking_dispatch(&mut state).is_ok() {}
+        let error = loop {
+            if let Err(e) = queue.blocking_dispatch(&mut state) {
+                break e;
+            }
+        };
+        // Nobody will say "idle" any more, so the ticker below must not go on claiming
+        // that the user is here.
+        eprintln!("[monitor] связь с Wayland потеряна, режим трекинга: базовый ({error})");
+        state.tracker.mark_source_lost();
     });
 
     // The ticker: until the compositor declares idleness the user is active
     // (possibly in another application), so we keep last_input fresh.
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_secs(TICK_SECS));
+        if tracker.source_lost() {
+            break;
+        }
         if system_active.load(Ordering::Relaxed) {
             tracker.record_input();
         }

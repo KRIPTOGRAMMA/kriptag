@@ -129,7 +129,7 @@ pub async fn get_active_idle_ratio_impl(pool: &SqlitePool) -> AppResult<ActiveId
 // computer at all.
 //
 // Computed on the SQL side without window functions: there are few monitoring
-// ticks per day (one per log_interval_secs, a minute by default) and even fewer
+// rows per day (about one per log_interval_secs, a minute by default) and even fewer
 // blocks, so a plain join is cheaper than any optimization.
 #[tauri::command]
 pub async fn get_block_idle(pool: State<'_, SqlitePool>, date: String) -> AppResult<Vec<BlockIdle>> {
@@ -150,12 +150,24 @@ pub async fn get_block_idle_impl(pool: &SqlitePool, date: &str) -> AppResult<Vec
     .fetch_all(pool)
     .await?;
 
+    // From the start of the first block to the end of the last one, which may lie past
+    // midnight. A row is dated by its end, hence the day to spare on the right; the exact
+    // share of each block is computed below.
+    let spans: Vec<(chrono::DateTime<chrono::FixedOffset>, i64)> = blocks.iter()
+        .filter_map(|b| {
+            let start = chrono::DateTime::parse_from_rfc3339(&b.get::<String, _>("scheduled_at")).ok()?;
+            Some((start, b.get("mins")))
+        })
+        .collect();
+    let Some(from) = spans.iter().map(|(s, _)| *s).min() else { return Ok(vec![]) };
+    let to = spans.iter().map(|(s, m)| *s + chrono::Duration::minutes(*m)).max().unwrap_or(from)
+        + chrono::Duration::days(1);
     let ticks = sqlx::query(
         "SELECT timestamp, duration_secs, state FROM activity_log
-         WHERE timestamp >= date(?1, '-2 days') AND timestamp < date(?1, '+3 days')
-           AND date(timestamp, 'localtime') = date(?1)"
+         WHERE timestamp >= ? AND timestamp < ? AND state IN ('Active', 'Idle')"
     )
-    .bind(date)
+    .bind(from.to_utc().to_rfc3339())
+    .bind(to.to_utc().to_rfc3339())
     .fetch_all(pool)
     .await?;
 
@@ -340,7 +352,7 @@ pub async fn uncategorized_apps_impl(
         .unwrap_or_default();
     let rules = parse_category_rules(&rules_json);
 
-    let all = app_minutes_since(pool, days).await?;
+    let all = app_minutes_since(pool, days_ago(days)).await?;
     Ok(all
         .into_iter()
         .filter(|a| categorize_app(&a.app, &rules) == "Other")
@@ -356,8 +368,11 @@ pub async fn get_uncategorized_apps(
     uncategorized_apps_impl(pool.inner(), days, 15).await
 }
 
-async fn app_minutes_since(pool: &SqlitePool, days: i64) -> AppResult<Vec<AppMinutes>> {
-    let since = (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
+fn days_ago(days: i64) -> chrono::DateTime<chrono::Utc> {
+    chrono::Utc::now() - chrono::Duration::days(days)
+}
+
+async fn app_minutes_since(pool: &SqlitePool, since: chrono::DateTime<chrono::Utc>) -> AppResult<Vec<AppMinutes>> {
     let rows = sqlx::query(
         "SELECT app, SUM(duration_secs) / 60 as minutes
          FROM activity_log
@@ -365,7 +380,7 @@ async fn app_minutes_since(pool: &SqlitePool, days: i64) -> AppResult<Vec<AppMin
          GROUP BY app
          ORDER BY minutes DESC",
     )
-    .bind(&since)
+    .bind(since.to_rfc3339())
     .fetch_all(pool)
     .await?;
 
@@ -382,7 +397,7 @@ pub async fn get_app_usage(pool: State<'_, SqlitePool>, days: i64) -> AppResult<
 
 // The top 10 apps by active minutes over the last N days.
 pub async fn get_app_usage_impl(pool: &SqlitePool, days: i64) -> AppResult<Vec<AppMinutes>> {
-    let mut apps = app_minutes_since(pool, days.max(1)).await?;
+    let mut apps = app_minutes_since(pool, days_ago(days.max(1))).await?;
     apps.truncate(10);
     Ok(apps)
 }
@@ -448,13 +463,20 @@ pub async fn get_app_category_time_impl(
     pool: &SqlitePool,
     days: i64,
 ) -> AppResult<Vec<CategoryMinutes>> {
+    category_time_since(pool, days_ago(days.max(1))).await
+}
+
+pub async fn category_time_since(
+    pool: &SqlitePool,
+    since: chrono::DateTime<chrono::Utc>,
+) -> AppResult<Vec<CategoryMinutes>> {
     let rules_json = crate::commands::settings::get_setting(pool, "app_category_rules")
         .await
         .unwrap_or_default();
     let rules = parse_category_rules(&rules_json);
 
     let mut by_cat = std::collections::BTreeMap::<String, i64>::new();
-    for row in app_minutes_since(pool, days.max(1)).await? {
+    for row in app_minutes_since(pool, since).await? {
         *by_cat.entry(categorize_app(&row.app, &rules)).or_default() += row.minutes;
     }
 
@@ -724,6 +746,21 @@ mod tests {
         // A different day was requested: yesterday's block is not returned
         assert!(get_block_idle_impl(&pool, "2026-07-01").await.unwrap().is_empty());
         assert_eq!(get_block_idle_impl(&pool, "2026-06-30").await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_block_across_midnight_keeps_its_second_half() {
+        use chrono::TimeZone;
+        let pool = test_pool().await;
+        let start = chrono::Local.with_ymd_and_hms(2026, 7, 1, 23, 30, 0).unwrap().to_utc();
+        let at = |mins: i64| (start + chrono::Duration::minutes(mins)).to_rfc3339();
+        block(&pool, "t1", "ночная", &at(0), 90).await;
+        log(&pool, &at(30), "Active", 1800).await;
+        log(&pool, &at(90), "Idle", 3600).await;
+        // Neither work nor absence: the app could not tell.
+        log(&pool, &at(20), "Unknown", 600).await;
+        let r = get_block_idle_impl(&pool, "2026-07-01").await.unwrap();
+        assert_eq!((r[0].active_mins, r[0].idle_mins), (30, 60));
     }
 
     // A task in the Trash must not show up in the day's digest.

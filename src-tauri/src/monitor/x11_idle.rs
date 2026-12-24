@@ -134,7 +134,7 @@ mod tests {
     fn activity_is_judged_by_the_cutoff() {
         assert!(is_active(0), "ввод только что");
         assert!(is_active(IDLE_CUTOFF_MS - 1));
-        assert!(!is_active(IDLE_CUTOFF_MS), "порог включающий, как и в step_idle");
+        assert!(!is_active(IDLE_CUTOFF_MS), "порог включающий, как и в Recorder");
         assert!(!is_active(6 * 60 * 60 * 1000), "шесть часов — точно не активность");
     }
 

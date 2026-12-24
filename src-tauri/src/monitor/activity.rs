@@ -1,8 +1,11 @@
 use chrono::Utc;
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::time::{interval, Duration};
 use sqlx::SqlitePool;
+use super::clock;
+use super::recorder::{Focus, Recorder, Span};
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub enum ActivityState {
@@ -20,7 +23,10 @@ pub struct SessionStats {
 #[derive(Debug, Clone)]
 pub struct ActivityTracker {
     pub state: Arc<Mutex<ActivityState>>,
-    pub last_input: Arc<Mutex<chrono::DateTime<Utc>>>,
+    // Milliseconds of clock::now_ms.
+    last_input: Arc<Mutex<i64>>,
+    // The system idle source died, so last_input only reflects our own window again.
+    source_lost: Arc<AtomicBool>,
     pub session_start: chrono::DateTime<Utc>,
     pub active_secs: Arc<Mutex<u64>>,
     pub idle_secs: Arc<Mutex<u64>>,
@@ -30,7 +36,8 @@ impl ActivityTracker {
     pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(ActivityState::Active)),
-            last_input: Arc::new(Mutex::new(Utc::now())),
+            last_input: Arc::new(Mutex::new(clock::now_ms())),
+            source_lost: Arc::new(AtomicBool::new(false)),
             session_start: Utc::now(),
             active_secs: Arc::new(Mutex::new(0)),
             idle_secs: Arc::new(Mutex::new(0)),
@@ -40,9 +47,17 @@ impl ActivityTracker {
     // Called from the frontend on mousemove/keydown
     pub fn record_input(&self) {
         let mut last = self.last_input.lock().unwrap();
-        *last = Utc::now();
+        *last = clock::now_ms();
         let mut state = self.state.lock().unwrap();
         *state = ActivityState::Active;
+    }
+
+    pub fn mark_source_lost(&self) {
+        self.source_lost.store(true, Ordering::Relaxed);
+    }
+
+    pub fn source_lost(&self) -> bool {
+        self.source_lost.load(Ordering::Relaxed)
     }
 
     pub fn get_stats(&self) -> SessionStats {
@@ -58,84 +73,66 @@ impl ActivityTracker {
     }
 }
 
-// The result of one tick of the idle state machine. Pure data — no DB, no
-// notifications, no locks — so the logic can be covered by unit tests.
-#[derive(Debug, Clone, PartialEq)]
-pub struct IdleTick {
-    pub state: ActivityState,
-    pub idle_since: Option<chrono::DateTime<Utc>>,
-    // Some(minutes) when this is an Idle->Active transition worth considering a
-    // notification for. Always None without a system idle source: see step_idle.
-    pub notify_return_mins: Option<i64>,
+/// How often presence is looked at. Independent of the recording interval, which may be
+/// ten minutes: an absence has to be noticed even when it fits between two records.
+const SAMPLE_SECS: u64 = 15;
+
+// How many unwritten rows are kept while the DB refuses them; about a day of work.
+const MAX_UNSAVED: usize = 2000;
+
+struct Row {
+    // The END of the period this row describes: it covers
+    // [timestamp - duration_secs, timestamp). Anything reconstructing an interval from a
+    // row must subtract, not add.
+    timestamp: String,
+    state: &'static str,
+    secs: i64,
+    focus: Focus,
 }
 
-// The pure logic of one tick: from the previous state and the timing it derives
-// the new state, when idleness began, and whether to notify about the return.
-//
-// `system_idle_known` says whether last_input reflects input to the WHOLE SYSTEM
-// or only to our own window. Without a system source (no ext-idle-notify-v1, and
-// on Windows/macOS there is none at all) working in another application is
-// indistinguishable from having left the desk: the tracker simply stops hearing
-// mousemove/keydown. The state machine still runs — the statistics and the log
-// want it — but a return is not announced, because the only thing that message
-// says is "you were away for N minutes", and that number would be a guess about
-// the user's presence made from the focus of one window.
-pub fn step_idle(
-    prev_state: &ActivityState,
-    idle_since: Option<chrono::DateTime<Utc>>,
-    now: chrono::DateTime<Utc>,
-    last_input: chrono::DateTime<Utc>,
-    idle_threshold_secs: u64,
-    system_idle_known: bool,
-) -> IdleTick {
-    let elapsed = (now - last_input).num_seconds().max(0) as u64;
-    let new_state = if elapsed >= idle_threshold_secs {
-        ActivityState::Idle
-    } else {
-        ActivityState::Active
-    };
-
-    let mut new_idle_since = idle_since;
-    let mut notify_return_mins = None;
-
-    if *prev_state == ActivityState::Active && new_state == ActivityState::Idle {
-        new_idle_since = Some(last_input);
-    }
-    if *prev_state == ActivityState::Idle && new_state == ActivityState::Active {
-        if system_idle_known {
-            let away = new_idle_since.map(|t| (now - t).num_minutes()).unwrap_or(0);
-            notify_return_mins = Some(away);
+// Writes the rows in order and removes the written ones. The rest stays for the next
+// time: the disk may have been full, or the DB locked.
+async fn save_rows(pool: &SqlitePool, rows: &mut Vec<Row>) -> Result<(), sqlx::Error> {
+    let mut written = 0;
+    let mut result = Ok(());
+    for row in rows.iter() {
+        result = sqlx::query(
+            "INSERT INTO activity_log (timestamp, state, app_focused, input_events, duration_secs, app, domain)
+             VALUES (?, ?, 1, 0, ?, ?, ?)",
+        )
+        .bind(&row.timestamp)
+        .bind(row.state)
+        .bind(row.secs)
+        .bind(&row.focus.app)
+        .bind(&row.focus.domain)
+        .execute(pool)
+        .await
+        .map(|_| ());
+        if result.is_err() {
+            break;
         }
-        new_idle_since = None;
+        written += 1;
     }
-
-    IdleTick { state: new_state, idle_since: new_idle_since, notify_return_mins }
+    rows.drain(..written);
+    result
 }
 
-/// How many seconds a tick may credit, given the wall-clock time since the
-/// previous one.
-///
-/// The loop used to credit `log_interval_secs` on every tick, which assumes a
-/// tick means that much real time passed. Suspend, hibernate and a clock jump
-/// all break that assumption, and tokio's default `MissedTickBehavior::Burst`
-/// makes it worse: after a stall it fires the backlog as fast as it can, so a
-/// machine asleep for eight hours woke up and credited eight hours of "Active"
-/// in a burst of back-to-back ticks — time the user provably was not at the
-/// computer, since the machine was off.
-///
-/// So the duration comes from the clock, and a tick that arrives late credits
-/// only what a tick is worth. A gap LONGER than one interval is not activity to
-/// be filled in: nobody was watched during it, and the honest record is that
-/// those seconds are simply absent from the log.
-///
-/// Returns 0 when the clock went backwards (NTP correction, timezone-less jump)
-/// — a negative duration is not a thing, and inventing a positive one would be
-/// the original bug mirrored.
-pub fn credited_secs(elapsed_secs: i64, log_interval_secs: u64) -> u64 {
-    if elapsed_secs <= 0 {
-        return 0;
+// The focused window. The compositor is asked over a socket and may not answer, so this
+// happens off the runtime's threads and is not repeated while the last question hangs.
+async fn focused_window(
+    provider: &Arc<dyn super::window::WindowProvider>,
+    busy: &Arc<AtomicBool>,
+) -> Option<super::window::WindowInfo> {
+    if busy.swap(true, Ordering::AcqRel) {
+        return None;
     }
-    (elapsed_secs as u64).min(log_interval_secs)
+    let (provider, busy) = (provider.clone(), busy.clone());
+    let lookup = tokio::task::spawn_blocking(move || {
+        let window = provider.current_window();
+        busy.store(false, Ordering::Release);
+        window
+    });
+    tokio::time::timeout(Duration::from_secs(2), lookup).await.ok()?.ok()?
 }
 
 pub fn start_activity_loop(
@@ -150,126 +147,83 @@ pub fn start_activity_loop(
     // source keeps last_input fresh while the user works elsewhere.
     system_idle_known: bool,
 ) {
+    // Settings are clamped when saved, but the table can be edited by hand, and a zero
+    // period makes tokio panic.
+    let log_interval_secs = log_interval_secs.clamp(10, 600);
+    let idle_threshold_secs = idle_threshold_secs.max(60);
     tokio::spawn(async move {
-        let mut tick = interval(Duration::from_secs(log_interval_secs));
-        // A tick that was missed is not time the user spent at the computer, so
-        // never replay the backlog: after a suspend, the default Burst would fire
-        // every skipped tick at once. See credited_secs.
-        //
-        // Skip rather than Delay, which also refuses the backlog but reschedules
-        // from completion (`now + period`, tokio interval.rs) instead of from the
-        // fixed grid. tokio consults that whenever a tick overruns by more than
-        // 5ms, so with Delay the real cadence becomes period + body time, and the
-        // body's seconds — a settings read, a compositor round-trip, an INSERT —
-        // would be silently dropped by the cap below, over and over. Skip keeps
-        // the grid by subtracting the overshoot modulo the period.
+        let mut tick = interval(Duration::from_secs(SAMPLE_SECS.min(log_interval_secs)));
+        // Missed ticks are not replayed: they are not time spent at the computer.
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // The wall clock of the previous tick, to measure what really elapsed
-        // rather than assume the interval.
-        let mut prev_tick = Utc::now();
-        // A local prev_state: tracker.state is reset to Active immediately by
-        // record_input, so an Idle->Active transition cannot be caught from it.
-        let mut prev_state = ActivityState::Active;
-        let mut idle_since: Option<chrono::DateTime<Utc>> = None;
+        let mut recorder = Recorder::new(clock::now_ms(), idle_threshold_secs, log_interval_secs);
+        let mut unsaved: Vec<Row> = Vec::new();
+        let mut failing = false;
+        let window_busy = Arc::new(AtomicBool::new(false));
         loop {
             tick.tick().await;
 
-            let now = Utc::now();
-            // What the clock says passed, capped at one interval. A suspended or
-            // shut-down machine produces a huge gap here, and those seconds
-            // belong to nobody.
-            let credited = credited_secs((now - prev_tick).num_seconds(), log_interval_secs);
-            prev_tick = now;
             let last_input = *tracker.last_input.lock().unwrap();
+            let present = clock::now_ms() - last_input < idle_threshold_secs as i64 * 1000;
+            let window = match &window_provider {
+                Some(p) if present => focused_window(p, &window_busy).await,
+                _ => None,
+            };
+            // The domain is extracted only when the setting is explicitly on and
+            // only for browsers. The title lives inside this function and goes no
+            // further: either a domain or NULL reaches the DB. The setting is read
+            // every time rather than cached at startup so that turning it off takes
+            // effect immediately, without restarting the app — for a privacy
+            // checkbox that matters more than a few saved queries per minute.
+            let domain = match &window {
+                Some(w) if crate::monitor::domain::is_browser(&w.app)
+                    && crate::commands::settings::get_bool_setting(&pool, "track_domains", false).await =>
+                {
+                    crate::monitor::domain::domain_from_title(&w.title)
+                }
+                _ => None,
+            };
 
-            let step = step_idle(
-                &prev_state,
-                idle_since,
-                now,
-                last_input,
-                idle_threshold_secs,
-                system_idle_known,
-            );
-            let new_state = step.state.clone();
-            idle_since = step.idle_since;
+            let known = system_idle_known && !tracker.source_lost();
+            // Both clocks are read together: the rows are measured by one and dated by
+            // the other.
+            let (now, wall) = (clock::now_ms(), Utc::now());
+            let sample = recorder.sample(now, last_input, known, Focus { app: window.map(|w| w.app), domain });
+            *tracker.state.lock().unwrap() = sample.state;
 
-            {
-                let mut state = tracker.state.lock().unwrap();
-                *state = new_state.clone();
-            }
-
-            // An Idle->Active transition: notify about the return (except in Focus mode or while paused)
-            if let Some(away_mins) = step.notify_return_mins {
+            // A return: notify about it (except in Focus mode or while paused)
+            if let Some(away_mins) = sample.away_mins {
                 // Copy the mode into a local variable: a lock must not be held across .await
                 let mode = work_mode.lock().unwrap().clone();
                 if !crate::notifier::mute::muted_now(&pool, &mode).await {
                     notify_return(&app, &pool, away_mins).await;
                 }
             }
-            prev_state = new_state.clone();
 
-            // Accumulate the statistics
-            match new_state {
-                ActivityState::Active => {
-                    let mut secs = tracker.active_secs.lock().unwrap();
-                    *secs += credited;
+            unsaved.extend(sample.spans.into_iter().filter(|s| s.secs() > 0).map(|s: Span| {
+                match s.state {
+                    "Active" => *tracker.active_secs.lock().unwrap() += s.secs() as u64,
+                    "Idle" => *tracker.idle_secs.lock().unwrap() += s.secs() as u64,
+                    _ => {}
                 }
-                ActivityState::Idle => {
-                    let mut secs = tracker.idle_secs.lock().unwrap();
-                    *secs += credited;
+                Row {
+                    timestamp: (wall - chrono::Duration::milliseconds(now - s.end)).to_rfc3339(),
+                    state: s.state,
+                    secs: s.secs(),
+                    focus: s.focus,
+                }
+            }));
+            match save_rows(&pool, &mut unsaved).await {
+                Ok(()) => failing = false,
+                Err(e) => {
+                    // Once per outage, not every 15 seconds.
+                    if !failing {
+                        eprintln!("[monitor] активность не записывается, повторю: {e}");
+                    }
+                    failing = true;
+                    let extra = unsaved.len().saturating_sub(MAX_UNSAVED);
+                    unsaved.drain(..extra);
                 }
             }
-
-            // Log to the DB on every tick. For an Active tick we record the class
-            // of the focused window if a provider exists: a local socket, so the
-            // cost is nil.
-            let state_str = match new_state {
-                ActivityState::Idle => "Idle",
-                ActivityState::Active => "Active",
-            };
-            let window = match (&new_state, &window_provider) {
-                (ActivityState::Active, Some(p)) => p.current_window(),
-                _ => None,
-            };
-
-            // The domain is extracted only when the setting is explicitly on and
-            // only for browsers. The title lives inside this function and goes no
-            // further: either a domain or NULL reaches the DB. The setting is read
-            // every tick rather than cached at startup so that turning it off takes
-            // effect immediately, without restarting the app — for a privacy
-            // checkbox that matters more than one saved query per minute.
-            let domain = match &window {
-                Some(w) if crate::monitor::domain::is_browser(&w.app) => {
-                    if crate::commands::settings::get_bool_setting(&pool, "track_domains", false).await {
-                        crate::monitor::domain::domain_from_title(&w.title)
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            };
-            let focused_app = window.map(|w| w.app);
-
-            // `timestamp` is the END of the period this row describes: the tick
-            // fires, and only then is the elapsed time known. So the row covers
-            // [timestamp - duration_secs, timestamp). Anything reconstructing an
-            // interval from a row must subtract, not add — get_block_idle added,
-            // and so attributed every tick one interval into the future.
-            let result = sqlx::query(
-                "INSERT INTO activity_log (timestamp, state, app_focused, input_events, duration_secs, app, domain)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)"
-            )
-            .bind(now.to_rfc3339())
-            .bind(state_str)
-            .bind(true)
-            .bind(0i32)
-            .bind(credited as i64)
-            .bind(focused_app)
-            .bind(domain)
-            .execute(&pool)
-            .await;
-
-            let _ = result;
         }
     });
 }
@@ -307,12 +261,16 @@ pub fn is_within_cooldown(
 
 // The last activity_return entry is read from notification_log — the sending
 // history is already there, so this needs neither a new table nor a setting.
-async fn returned_recently(pool: &SqlitePool) -> bool {
+//
+// Entries from the future (written before the clock was corrected) are passed over, or
+// they would hide the real last one.
+async fn returned_recently(pool: &SqlitePool, now: chrono::DateTime<Utc>) -> bool {
     let last: Option<String> = sqlx::query_scalar(
         "SELECT created_at FROM notification_log
-         WHERE kind = 'activity_return'
+         WHERE kind = 'activity_return' AND created_at <= ?
          ORDER BY created_at DESC LIMIT 1",
     )
+    .bind(now.to_rfc3339())
     .fetch_optional(pool)
     .await
     .ok()
@@ -322,7 +280,7 @@ async fn returned_recently(pool: &SqlitePool) -> bool {
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
         .map(|t| t.with_timezone(&Utc));
 
-    is_within_cooldown(parsed, Utc::now(), RETURN_COOLDOWN_MINS)
+    is_within_cooldown(parsed, now, RETURN_COOLDOWN_MINS)
 }
 
 // The notification shown on returning from idleness: the top task is the one
@@ -336,7 +294,7 @@ async fn notify_return(app: &tauri::AppHandle, pool: &SqlitePool, away_mins: i64
     // Every trip away from the desk crosses the threshold, so without a cooldown
     // a normal working day produces one of these every quarter of an hour, each
     // repeating the same task title. The reminder is only useful the first time.
-    if returned_recently(pool).await {
+    if returned_recently(pool, Utc::now()).await {
         return;
     }
 
@@ -348,7 +306,7 @@ async fn notify_return(app: &tauri::AppHandle, pool: &SqlitePool, away_mins: i64
     // A contextual trigger: the user was away for a long time and there is a task
     // in progress — any InProgress one, not necessarily the top by deadline.
     let in_progress = if context_on && away_mins >= CONTEXT_RETURN_MINS {
-        nearest_task(pool, &["InProgress"]).await
+        nearest_task(pool, Some("InProgress")).await
     } else {
         None
     };
@@ -363,7 +321,7 @@ async fn notify_return(app: &tauri::AppHandle, pool: &SqlitePool, away_mins: i64
         Some(title) => crate::i18n::tr_args(
             "Вы отсутствовали {n} мин. Продолжим задачу «{task}» или сделаем перерыв?",
             lang, &[("n", mins), ("task", title)]),
-        None => match nearest_task(pool, &["Todo", "InProgress"]).await {
+        None => match nearest_task(pool, None).await {
             Some(title) => crate::i18n::tr_args(
                 "Вы отсутствовали {n} мин. Ближайшая задача: {task}",
                 lang, &[("n", mins), ("task", ellipsize(&title, TASK_TITLE_MAX))]),
@@ -375,14 +333,13 @@ async fn notify_return(app: &tauri::AppHandle, pool: &SqlitePool, away_mins: i64
     crate::notifier::scheduler::send_notification(app, pool, "activity_return", "Kriptag", &body).await;
 }
 
-// The nearest visible task (by deadline, then by priority) in one of the given
-// statuses. The statuses are fixed strings from the code, not user input.
-pub async fn nearest_task(pool: &SqlitePool, statuses: &[&str]) -> Option<String> {
-    use sqlx::Row;
-    let placeholders = vec!["?"; statuses.len()].join(", ");
-    let sql = format!(
+// The nearest open task (by deadline, then by priority), in one status or in any. Open
+// means not Done and not Archived: the user can add statuses of their own.
+pub async fn nearest_task(pool: &SqlitePool, status: Option<&str>) -> Option<String> {
+    sqlx::query_scalar(
         "SELECT title FROM tasks
-         WHERE status IN ({placeholders}) AND hidden = 0 AND deleted_at IS NULL
+         WHERE (?1 IS NULL OR status = ?1) AND status NOT IN ('Done', 'Archived')
+           AND hidden = 0 AND deleted_at IS NULL
          ORDER BY deadline IS NULL, deadline ASC,
                   CASE priority
                       WHEN 'Critical' THEN 0
@@ -390,18 +347,13 @@ pub async fn nearest_task(pool: &SqlitePool, statuses: &[&str]) -> Option<String
                       WHEN 'Medium' THEN 2
                       ELSE 3
                   END
-         LIMIT 1"
-    );
-    let mut query = sqlx::query(&sql);
-    for s in statuses {
-        query = query.bind(*s);
-    }
-    query
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .map(|row| row.get("title"))
+         LIMIT 1",
+    )
+    .bind(status)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
 }
 
 // The threshold for a "long" absence before the contextual InProgress message.
@@ -458,39 +410,7 @@ pub fn overlap_secs(a_start: i64, a_end: i64, b_start: i64, b_end: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
-
-    // The computer was off, and the app still counted the time.
-    //
-    // The loop credited log_interval_secs per tick, which silently assumes a
-    // tick means that much real time. After a suspend tokio's default Burst
-    // behaviour replays the whole backlog at once, so a night of sleep arrived
-    // as hundreds of instant ticks, each crediting a full minute of "Active" —
-    // hours of work logged for a machine that was powered down.
-    //
-    // The pair is the point: a normal tick must still credit its interval, or a
-    // fix that simply returns 0 would "pass" while recording nothing at all.
-    #[test]
-    fn a_tick_after_a_suspend_credits_only_one_interval() {
-        // Normal cadence: the full interval, as before.
-        assert_eq!(credited_secs(60, 60), 60, "обычный тик должен считаться полностью");
-        // Slightly late: still just what elapsed.
-        assert_eq!(credited_secs(59, 60), 59);
-
-        // Eight hours asleep, then one tick. Before the fix this credited 60
-        // seconds per replayed tick; now the gap itself credits one interval and
-        // the rest of those seconds stay absent from the log, which is the truth.
-        assert_eq!(credited_secs(8 * 3600, 60), 60, "ночь сна не становится работой");
-    }
-
-    // A clock moved backwards (NTP correction) must not produce a negative or a
-    // wrapped-around huge duration — the original bug mirrored.
-    #[test]
-    fn a_backwards_clock_credits_nothing() {
-        assert_eq!(credited_secs(-3600, 60), 0);
-        assert_eq!(credited_secs(0, 60), 0);
-    }
     use super::*;
-    use chrono::Duration as ChronoDuration;
 
     // The boundaries are the one place where this feature can quietly lie: count
     // idleness that never happened, or lose idleness that did.
@@ -515,124 +435,6 @@ mod tests {
         assert_eq!(overlap_secs(600, 660, 0, 600), 0);
         // An empty interval
         assert_eq!(overlap_secs(300, 300, 0, 600), 0);
-    }
-
-    fn at(now: chrono::DateTime<Utc>, secs_ago: i64) -> chrono::DateTime<Utc> {
-        now - ChronoDuration::seconds(secs_ago)
-    }
-
-    // The bug the user hit: signed in, worked for an hour in other applications,
-    // and on touching the window got "you were away for 360 minutes".
-    //
-    // Without a system idle source last_input only moves when OUR window sees
-    // mousemove/keydown (App.svelte). Hidden in the tray since v0.10.27, the app
-    // hears nothing while the user works elsewhere, so the gap measures the focus
-    // of one window and calling it absence is a lie. The state machine may still
-    // run — the statistics want it — but the claim must not be made.
-    #[test]
-    fn a_long_gap_is_not_reported_as_absence_without_a_system_source() {
-        let now = Utc::now();
-        // Six hours since the window was last touched, the user present all along.
-        let idle_since = at(now, 6 * 60 * 60);
-        let step = step_idle(&ActivityState::Idle, Some(idle_since), now, now, 300, false);
-
-        assert_eq!(step.state, ActivityState::Active, "возврат к активности виден");
-        assert_eq!(
-            step.notify_return_mins, None,
-            "в базовом режиме last_input отражает фокус НАШЕГО окна, а не \
-             присутствие: шесть часов работы в других приложениях выглядят так \
-             же, как уход из-за стола. Утверждать «вы отсутствовали 360 мин» \
-             здесь нельзя — это была та самая ошибка у пользователя."
-        );
-        assert_eq!(step.idle_since, None, "состояние всё равно сбрасывается");
-    }
-
-    // The control case: with a system source the same transition MUST report.
-    // Without this pair "never notifies" would look exactly like the fix.
-    #[test]
-    fn the_same_return_is_reported_when_the_system_source_is_present() {
-        let now = Utc::now();
-        let idle_since = at(now, 6 * 60 * 60);
-        let step = step_idle(&ActivityState::Idle, Some(idle_since), now, now, 300, true);
-
-        assert_eq!(
-            step.notify_return_mins,
-            Some(360),
-            "при системном источнике last_input обновляется тикером \
-             wayland_idle, пока пользователь работает где угодно — значит \
-             пробел действительно означает отсутствие, и о нём сообщаем"
-        );
-    }
-
-    // Statistics and the activity log are fed by `state`, and they are honest
-    // about what they measure. Suppressing the STATE as well would silently
-    // rewrite the log into "always active".
-    #[test]
-    fn the_basic_mode_still_tracks_the_state_itself() {
-        let now = Utc::now();
-        let step = step_idle(&ActivityState::Active, None, now, at(now, 400), 300, false);
-        assert_eq!(step.state, ActivityState::Idle, "состояние считается как прежде");
-        assert_eq!(step.idle_since, Some(at(now, 400)), "и момент начала простоя тоже");
-        assert_eq!(step.notify_return_mins, None);
-    }
-
-    #[test]
-    fn active_stays_active_below_threshold() {
-        let now = Utc::now();
-        let step = step_idle(&ActivityState::Active, None, now, at(now, 100), 300, true);
-        assert_eq!(step.state, ActivityState::Active);
-        assert_eq!(step.idle_since, None);
-        assert_eq!(step.notify_return_mins, None);
-    }
-
-    #[test]
-    fn threshold_is_inclusive_boundary() {
-        let now = Utc::now();
-        // exactly at the threshold -> Idle (>=)
-        let step = step_idle(&ActivityState::Active, None, now, at(now, 300), 300, true);
-        assert_eq!(step.state, ActivityState::Idle);
-        // one second below the threshold -> still Active
-        let step = step_idle(&ActivityState::Active, None, now, at(now, 299), 300, true);
-        assert_eq!(step.state, ActivityState::Active);
-    }
-
-    #[test]
-    fn active_to_idle_records_idle_since_and_does_not_notify() {
-        let now = Utc::now();
-        let last_input = at(now, 400);
-        let step = step_idle(&ActivityState::Active, None, now, last_input, 300, true);
-        assert_eq!(step.state, ActivityState::Idle);
-        assert_eq!(step.idle_since, Some(last_input));
-        assert_eq!(step.notify_return_mins, None);
-    }
-
-    #[test]
-    fn idle_stays_idle_keeps_idle_since() {
-        let now = Utc::now();
-        let idle_since = at(now, 600);
-        let step = step_idle(&ActivityState::Idle, Some(idle_since), now, at(now, 500), 300, true);
-        assert_eq!(step.state, ActivityState::Idle);
-        assert_eq!(step.idle_since, Some(idle_since));
-        assert_eq!(step.notify_return_mins, None);
-    }
-
-    #[test]
-    fn idle_to_active_notifies_with_away_minutes_and_clears_idle_since() {
-        let now = Utc::now();
-        // went idle 30 minutes ago and has just returned (last_input = now)
-        let idle_since = at(now, 30 * 60);
-        let step = step_idle(&ActivityState::Idle, Some(idle_since), now, now, 300, true);
-        assert_eq!(step.state, ActivityState::Active);
-        assert_eq!(step.idle_since, None);
-        assert_eq!(step.notify_return_mins, Some(30));
-    }
-
-    #[test]
-    fn idle_to_active_without_idle_since_reports_zero() {
-        let now = Utc::now();
-        // idle_since is unset (an edge case): away = 0, but a notification is still considered
-        let step = step_idle(&ActivityState::Idle, None, now, now, 300, true);
-        assert_eq!(step.notify_return_mins, Some(0));
     }
 
     async fn test_pool() -> sqlx::SqlitePool {
@@ -660,21 +462,79 @@ mod tests {
 
         // the top task overall is a Todo with the nearest deadline
         assert_eq!(
-            nearest_task(&pool, &["Todo", "InProgress"]).await.as_deref(),
+            nearest_task(&pool, None).await.as_deref(),
             Some("срочная todo")
         );
         // but the InProgress task is found by a separate query
         assert_eq!(
-            nearest_task(&pool, &["InProgress"]).await.as_deref(),
+            nearest_task(&pool, Some("InProgress")).await.as_deref(),
             Some("в работе без дедлайна")
         );
+    }
+
+    #[tokio::test]
+    async fn nearest_task_sees_statuses_the_user_created() {
+        let pool = test_pool().await;
+        insert_task(&pool, "в архиве", "Archived", Some("2026-07-01T00:00:00+00:00")).await;
+        insert_task(&pool, "на проверке", "review", Some("2026-07-15T00:00:00+00:00")).await;
+        insert_task(&pool, "потом", "Todo", Some("2026-07-20T00:00:00+00:00")).await;
+        assert_eq!(nearest_task(&pool, None).await.as_deref(), Some("на проверке"));
+    }
+
+    #[tokio::test]
+    async fn a_return_dated_in_the_future_does_not_lift_the_cooldown() {
+        let pool = test_pool().await;
+        let now = Utc::now();
+        for mins in [-300, 10] {
+            sqlx::query("INSERT INTO notification_log (id, kind, title, body, created_at) VALUES (?, 'activity_return', '', '', ?)")
+                .bind(mins.to_string()).bind((now - chrono::Duration::minutes(mins)).to_rfc3339())
+                .execute(&pool).await.unwrap();
+        }
+        assert!(returned_recently(&pool, now).await);
+    }
+
+    #[tokio::test]
+    async fn rows_wait_for_the_database_to_come_back() {
+        let pool = test_pool().await;
+        let row = |state| Row { timestamp: Utc::now().to_rfc3339(), state, secs: 60, focus: Focus::default() };
+        let mut rows = vec![row("Active"), row("Idle")];
+        sqlx::query("ALTER TABLE activity_log RENAME TO gone").execute(&pool).await.unwrap();
+        assert!(save_rows(&pool, &mut rows).await.is_err());
+        assert_eq!(rows.len(), 2, "несохранённое потеряно");
+        sqlx::query("ALTER TABLE gone RENAME TO activity_log").execute(&pool).await.unwrap();
+        save_rows(&pool, &mut rows).await.unwrap();
+        assert!(rows.is_empty());
+        let states: Vec<String> = sqlx::query_scalar("SELECT state FROM activity_log ORDER BY id").fetch_all(&pool).await.unwrap();
+        assert_eq!(states, ["Active", "Idle"]);
+    }
+
+    // A compositor that takes the question and never answers.
+    #[tokio::test]
+    async fn a_silent_compositor_does_not_stop_the_loop() {
+        struct Silent;
+        impl crate::monitor::window::WindowProvider for Silent {
+            fn name(&self) -> &'static str { "silent" }
+            fn current_window(&self) -> Option<crate::monitor::window::WindowInfo> {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                None
+            }
+        }
+        let provider: Arc<dyn crate::monitor::window::WindowProvider> = Arc::new(Silent);
+        let busy = Arc::new(AtomicBool::new(false));
+        let started = std::time::Instant::now();
+        assert!(focused_window(&provider, &busy).await.is_none());
+        assert!(started.elapsed().as_millis() < 2800);
+        // While the first question hangs, no second thread is given to it.
+        let started = std::time::Instant::now();
+        assert!(focused_window(&provider, &busy).await.is_none());
+        assert!(started.elapsed().as_millis() < 100);
     }
 
     #[tokio::test]
     async fn nearest_task_none_when_no_matching_status() {
         let pool = test_pool().await;
         insert_task(&pool, "выполнена", "Done", None).await;
-        assert_eq!(nearest_task(&pool, &["InProgress"]).await, None);
+        assert_eq!(nearest_task(&pool, Some("InProgress")).await, None);
     }
 
     // Every trip away from the desk past the threshold produced a notification:
