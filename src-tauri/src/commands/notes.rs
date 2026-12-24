@@ -4,7 +4,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use crate::error::{AppError, AppResult};
-use crate::stem::stem_text;
+use crate::stem::{fold_yo, stem_text};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Note {
@@ -188,12 +188,19 @@ pub async fn update_note_impl(pool: &SqlitePool, id: String, patch: UpdateNote) 
             .execute(pool).await?;
     }
     if let Some(ref reminder) = patch.reminder_at {
-        // The reminder actually changed (including being cleared), so reset
-        // notified_reminder — the same pattern as notified_block/notified_24h on
-        // tasks (tasks.rs). Otherwise a new or moved reminder never fires.
+        // A moved reminder has to fire again, so notified_reminder is reset. The editor
+        // sends the field along with every tag or link, though, and the same time must
+        // not ring twice.
+        let time = |s: &Option<String>| {
+            s.as_deref().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        };
+        let stored: Option<String> = sqlx::query_scalar("SELECT reminder_at FROM notes WHERE id = ?")
+            .bind(&id).fetch_one(pool).await?;
+        if time(&stored) != time(reminder) {
         sqlx::query("UPDATE notes SET reminder_at = ?, notified_reminder = 0, updated_at = ? WHERE id = ?")
             .bind(reminder).bind(&now).bind(&id)
             .execute(pool).await?;
+        }
     }
 
     // fetch_optional rather than fetch_one: the note may have been deleted in
@@ -535,8 +542,8 @@ pub async fn search_notes(pool: State<'_, SqlitePool>, query: String) -> AppResu
 ///
 /// As in search_tasks: what the user types is not FTS5 syntax, so it is quoted
 /// as a phrase and any quotes inside are doubled.
-fn fts_phrase(text: &str) -> String {
-    format!("\"{}\"*", text.replace('"', "\"\""))
+pub(crate) fn fts_phrase(text: &str) -> String {
+    format!("\"{}\"*", fold_yo(text).replace('"', "\"\""))
 }
 
 pub async fn search_notes_impl(pool: &SqlitePool, query: String) -> AppResult<Vec<Note>> {
@@ -1898,5 +1905,35 @@ mod tests {
             !found[0].snippet.contains("покупк "),
             "в выдержку просочился стем: {:?}", found[0].snippet
         );
+    }
+
+    #[tokio::test]
+    async fn the_same_reminder_does_not_ring_twice() {
+        let pool = test_pool().await;
+        let note = titled(&pool, "звонок", "").await;
+        let set = |at: Option<&str>| UpdateNote {
+            title: None, content: None, tags: Some(vec!["метка".into()]), linked_task_id: None,
+            project_id: None, pinned: None, reminder_at: Some(at.map(str::to_string)),
+        };
+        let rung = || sqlx::query_scalar::<_, bool>("SELECT notified_reminder FROM notes");
+        update_note_impl(&pool, note.id.clone(), set(Some("2026-01-01T10:00:00+00:00"))).await.unwrap();
+        crate::notifier::scheduler::mark_reminder_notified(&pool, &note.id).await;
+
+        // The same moment, written the way the browser writes it.
+        update_note_impl(&pool, note.id.clone(), set(Some("2026-01-01T10:00:00.000Z"))).await.unwrap();
+        assert!(rung().fetch_one(&pool).await.unwrap(), "новая метка завела напоминание снова");
+        update_note_impl(&pool, note.id.clone(), set(Some("2026-01-01T11:00:00.000Z"))).await.unwrap();
+        assert!(!rung().fetch_one(&pool).await.unwrap(), "перенесённое напоминание промолчит");
+    }
+
+    #[tokio::test]
+    async fn yo_and_ye_are_one_letter_for_search() {
+        let pool = test_pool().await;
+        titled(&pool, "отчёт", "про ёлку").await;
+        for q in ["отчет", "отчёт", "елку", "ёлка"] {
+            assert_eq!(search_notes_impl(&pool, q.into()).await.unwrap().len(), 1, "{q}");
+        }
+        let found = search_notes_snippet_impl(&pool, "елку".into()).await.unwrap();
+        assert_eq!(found[0].snippet, "про <mark>ёлку</mark>", "в отрывке не тот текст, что в заметке");
     }
 }

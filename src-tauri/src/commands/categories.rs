@@ -96,16 +96,27 @@ pub async fn delete_category_impl(pool: &SqlitePool, id: String) -> AppResult<()
     if id == FALLBACK_CATEGORY {
         return Err("Категорию «Другое» нельзя удалить — это фолбэк".to_string().into());
     }
+    let mut tx = pool.begin().await?;
     // Tasks in the category being deleted move to the fallback
     sqlx::query("UPDATE tasks SET category = ? WHERE category = ?")
         .bind(FALLBACK_CATEGORY)
         .bind(&id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    // Smart lists follow the tasks; left as they were they would stay empty for good.
+    sqlx::query(
+        "UPDATE smart_lists SET filter_json = json_set(filter_json, '$.category', ?)
+         WHERE json_valid(filter_json) AND json_extract(filter_json, '$.category') = ?",
+    )
+    .bind(FALLBACK_CATEGORY)
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM categories WHERE id = ?")
         .bind(&id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -201,6 +212,18 @@ mod tests {
         assert_eq!(task_cat, FALLBACK_CATEGORY);
 
         assert!(delete_category_impl(&pool, FALLBACK_CATEGORY.into()).await.is_err());
+
+        use crate::commands::smart_lists::{create_smart_list_impl, get_smart_lists_impl, SmartListFilter};
+        let cat = create_category_impl(&pool, "Клиенты".into(), "".into()).await.unwrap();
+        let filter = |category: &str| SmartListFilter {
+            category: Some(category.into()), priority: Some("High".into()), ..Default::default()
+        };
+        create_smart_list_impl(&pool, "а".into(), filter(&cat.id)).await.unwrap();
+        create_smart_list_impl(&pool, "б".into(), filter("Work")).await.unwrap();
+        delete_category_impl(&pool, cat.id).await.unwrap();
+        let lists = get_smart_lists_impl(&pool).await.unwrap();
+        assert_eq!(lists[0].filter, filter(FALLBACK_CATEGORY), "список остался с удалённой категорией");
+        assert_eq!(lists[1].filter, filter("Work"));
     }
 
     #[tokio::test]

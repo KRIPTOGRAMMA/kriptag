@@ -1,0 +1,2 @@
+# A migration is identified by the checksum of its bytes, line endings included.
+*.sql text eol=lf

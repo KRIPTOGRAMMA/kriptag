@@ -67,7 +67,7 @@ async fn check_deadlines(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool)
 
     let rows = match sqlx::query(
         "SELECT id, title, deadline, notified_24h, notified_1h, notified_deadline
-         FROM tasks WHERE hidden = 0 AND deadline IS NOT NULL AND deleted_at IS NULL"
+         FROM tasks WHERE hidden = 0 AND status != 'Archived' AND deadline IS NOT NULL AND deleted_at IS NULL"
     )
     .fetch_all(pool)
     .await
@@ -120,7 +120,7 @@ pub async fn blocks_due(pool: &SqlitePool, now: chrono::DateTime<Utc>, grace_min
     let rows = match sqlx::query(
         "SELECT id, title, scheduled_at, COALESCE(scheduled_mins, 60) as mins
          FROM tasks
-         WHERE hidden = 0 AND notified_block = 0 AND scheduled_at IS NOT NULL AND deleted_at IS NULL",
+         WHERE hidden = 0 AND status != 'Archived' AND notified_block = 0 AND scheduled_at IS NOT NULL AND deleted_at IS NULL",
     )
     .fetch_all(pool)
     .await
@@ -408,41 +408,23 @@ async fn record_goal_snapshots(pool: &SqlitePool, now: chrono::DateTime<Utc>) {
             continue;
         }
         let key = period_key(now, &p.goal_period);
-        let last = sqlx::query(
-            "SELECT done_tasks, done_mins FROM project_goal_history
-             WHERE project_id = ? AND period_key = ?
-             ORDER BY recorded_at DESC LIMIT 1"
+        // Skipped when nothing changed, so recorded_at stays the moment of the last progress.
+        let _ = sqlx::query(
+            "INSERT INTO project_goal_history (id, project_id, period_key, goal_tasks, goal_mins, done_tasks, done_mins, recorded_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (project_id, period_key) DO UPDATE SET
+                 goal_tasks = excluded.goal_tasks, goal_mins = excluded.goal_mins,
+                 done_tasks = excluded.done_tasks, done_mins = excluded.done_mins,
+                 recorded_at = excluded.recorded_at
+             WHERE done_tasks <> excluded.done_tasks OR done_mins <> excluded.done_mins
+                OR goal_tasks IS NOT excluded.goal_tasks OR goal_mins IS NOT excluded.goal_mins"
         )
+        .bind(uuid::Uuid::new_v4().to_string())
         .bind(&p.id).bind(&key)
-        .fetch_optional(pool).await;
-        let Ok(Some(last_row)) = last else {
-            // no row yet — create the first one
-            let _ = sqlx::query(
-                "INSERT INTO project_goal_history (id, project_id, period_key, goal_tasks, goal_mins, done_tasks, done_mins, recorded_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-            )
-            .bind(uuid::Uuid::new_v4().to_string())
-            .bind(&p.id).bind(&key)
-            .bind(p.goal_tasks).bind(p.goal_mins)
-            .bind(p.goal_done_tasks).bind(p.goal_done_mins)
-            .bind(now.to_rfc3339())
-            .execute(pool).await;
-            continue;
-        };
-        let last_done_tasks: i64 = last_row.get("done_tasks");
-        let last_done_mins: i64 = last_row.get("done_mins");
-        if last_done_tasks != p.goal_done_tasks || last_done_mins != p.goal_done_mins {
-            let _ = sqlx::query(
-                "INSERT INTO project_goal_history (id, project_id, period_key, goal_tasks, goal_mins, done_tasks, done_mins, recorded_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-            )
-            .bind(uuid::Uuid::new_v4().to_string())
-            .bind(&p.id).bind(&key)
-            .bind(p.goal_tasks).bind(p.goal_mins)
-            .bind(p.goal_done_tasks).bind(p.goal_done_mins)
-            .bind(now.to_rfc3339())
-            .execute(pool).await;
-        }
+        .bind(p.goal_tasks).bind(p.goal_mins)
+        .bind(p.goal_done_tasks).bind(p.goal_done_mins)
+        .bind(now.to_rfc3339())
+        .execute(pool).await;
     }
 }
 
@@ -605,6 +587,22 @@ async fn check_app_limits(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool
     }
 }
 
+async fn focused_app(pool: &SqlitePool, now: DateTime<Utc>) -> Option<String> {
+    // The cutoff is made in Rust: datetime('now') has a space where the stored
+    // timestamps have a "T", and compared as text every row of the day passed.
+    sqlx::query_scalar(
+        "SELECT app FROM activity_log
+         WHERE state = 'Active' AND app IS NOT NULL AND app != ''
+           AND timestamp >= ?
+         ORDER BY timestamp DESC LIMIT 1",
+    )
+    .bind((now - chrono::Duration::minutes(5)).to_rfc3339())
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
 async fn check_offtrack(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool) {
     // Off by default with the rest of the contextual notifications: this one is
     // the most opinionated of them, and it should not appear unasked.
@@ -623,19 +621,7 @@ async fn check_offtrack(app: &tauri::AppHandle, pool: &SqlitePool, muted: bool) 
     // query: the provider lives inside the monitor loop and is not shared, and
     // the log is written every tick anyway. Only a recent row counts — a stale
     // one would describe what the user was doing an hour ago.
-    let Ok(row) = sqlx::query(
-        "SELECT app FROM activity_log
-         WHERE state = 'Active' AND app IS NOT NULL AND app != ''
-           AND timestamp >= datetime('now', '-5 minutes')
-         ORDER BY timestamp DESC LIMIT 1",
-    )
-    .fetch_optional(pool)
-    .await
-    else {
-        return;
-    };
-    let Some(row) = row else { return };
-    let focused: String = row.get("app");
+    let Some(focused) = focused_app(pool, now).await else { return };
 
     let rules_json = crate::commands::settings::get_setting(pool, "app_category_rules")
         .await
@@ -1196,6 +1182,50 @@ mod tests {
         let due = note_reminders_due(&pool, now).await;
         let titles: std::collections::HashSet<&str> = due.iter().map(|d| d.title.as_str()).collect();
         assert_eq!(titles, ["пора", "давно пора"].into_iter().collect());
+    }
+
+    #[tokio::test]
+    async fn an_app_left_hours_ago_is_not_the_focused_one() {
+        use chrono::TimeZone;
+        let pool = test_pool().await;
+        let now = Utc.with_ymd_and_hms(2026, 7, 20, 15, 0, 0).unwrap();
+        let log = |app: &'static str, mins_ago: i64| {
+            let at = (now - chrono::Duration::minutes(mins_ago)).to_rfc3339();
+            sqlx::query("INSERT INTO activity_log (timestamp, state, app) VALUES (?, 'Active', ?)").bind(at).bind(app)
+        };
+        log("editor", 360).execute(&pool).await.unwrap();
+        assert_eq!(focused_app(&pool, now).await, None);
+        log("browser", 2).execute(&pool).await.unwrap();
+        assert_eq!(focused_app(&pool, now).await.as_deref(), Some("browser"));
+    }
+
+    #[tokio::test]
+    async fn an_archived_task_keeps_quiet() {
+        let pool = test_pool().await;
+        let now = Utc::now();
+        for (id, status) in [("t1", "Todo"), ("t2", "Archived")] {
+            sqlx::query("INSERT INTO tasks (id, title, status, scheduled_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+                .bind(id).bind(id).bind(status).bind(now.to_rfc3339()).bind(now.to_rfc3339()).bind(now.to_rfc3339())
+                .execute(&pool).await.unwrap();
+        }
+        let due = blocks_due(&pool, now, 10).await;
+        assert_eq!(due.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["t1"]);
+    }
+
+    #[tokio::test]
+    async fn goal_history_has_one_row_per_period() {
+        let pool = test_pool().await;
+        let now = Utc::now();
+        sqlx::query("INSERT INTO projects (id, name, created_at, goal_tasks) VALUES ('p', 'п', '2026-01-01', 5)")
+            .execute(&pool).await.unwrap();
+        for n in 0..3 {
+            sqlx::query("INSERT INTO tasks (id, title, project_id, completed_at, created_at, updated_at) VALUES (?, 'т', 'p', ?, ?, ?)")
+                .bind(n.to_string()).bind(now.to_rfc3339()).bind(now.to_rfc3339()).bind(now.to_rfc3339())
+                .execute(&pool).await.unwrap();
+            record_goal_snapshots(&pool, now).await;
+        }
+        let rows: Vec<i64> = sqlx::query_scalar("SELECT done_tasks FROM project_goal_history").fetch_all(&pool).await.unwrap();
+        assert_eq!(rows, [3]);
     }
 
     #[tokio::test]

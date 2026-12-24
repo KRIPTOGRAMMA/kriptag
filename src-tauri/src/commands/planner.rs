@@ -272,7 +272,7 @@ pub async fn what_now_context(pool: &SqlitePool, now: DateTime<Utc>, lang: crate
     }
 
     let overdue: Vec<String> = sqlx::query(
-        "SELECT title FROM tasks WHERE hidden = 0 AND completed_at IS NULL AND deleted_at IS NULL
+        "SELECT title FROM tasks WHERE hidden = 0 AND status != 'Archived' AND completed_at IS NULL AND deleted_at IS NULL
          AND deadline IS NOT NULL AND deadline <= ? ORDER BY deadline LIMIT 3",
     )
     .bind(now.to_rfc3339())

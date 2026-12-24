@@ -934,4 +934,5 @@ export const EN: Record<string, string> = {
   "Копия сделана в более новой версии Kriptag. Сначала обновите приложение.": "The backup was made in a newer version of Kriptag. Update the app first.",
   "По этой ссылке не модель. Нужна прямая ссылка на файл; прежняя модель не тронута.": "This link is not a model. Use a direct link to the file; the previous model is untouched.",
   "Ответ ИИ не поместился целиком. Выделите фрагмент короче.": "The AI answer did not fit. Select a shorter fragment.",
+  "База в копии устроена иначе, чем ожидает эта версия Kriptag.": "The database in this backup is not built the way this version of Kriptag expects.",
 };

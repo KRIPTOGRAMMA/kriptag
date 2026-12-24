@@ -13,10 +13,10 @@ use sqlx::SqlitePool;
 use crate::core::task::{Blocker, Task};
 use crate::error::{AppError, AppResult};
 
-/// A blocker is a task that is neither closed nor in the Trash. One condition
+/// A blocker is a task that is neither closed, nor archived, nor in the Trash. One condition
 /// shared by both places that ask the question: the task list and the check on
 /// completion.
-const OPEN_BLOCKER: &str = "b.completed_at IS NULL AND b.hidden = 0 AND b.deleted_at IS NULL";
+const OPEN_BLOCKER: &str = "b.completed_at IS NULL AND b.hidden = 0 AND b.status != 'Archived' AND b.deleted_at IS NULL";
 
 /// Fills in `blocked_by` for a batch of tasks with a single query (the same
 /// trick as attach_subtasks): otherwise a list of N tasks would cost N queries.

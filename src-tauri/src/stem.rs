@@ -25,10 +25,16 @@ fn is_cyrillic_word(word: &str) -> bool {
     word.chars().any(|c| matches!(c, 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё'))
 }
 
+/// "ё" is usually typed as "е", so for search they are the same letter. The triggers of
+/// migration 0036 do the same to the text being indexed.
+pub fn fold_yo(text: &str) -> String {
+    text.replace('ё', "е").replace('Ё', "Е")
+}
+
 /// Stems one word. Case is folded first: the index and the query have to agree,
 /// and the user does not type the same capitalisation twice.
 pub fn stem_word(word: &str) -> String {
-    let lower = word.to_lowercase();
+    let lower = fold_yo(&word.to_lowercase());
     if lower.is_empty() {
         return lower;
     }

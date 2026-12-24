@@ -1,12 +1,13 @@
 use sqlx::SqlitePool;
-use sqlx::migrate::MigrateDatabase;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous};
 
-pub async fn init_db(db_path: &str) -> Result<SqlitePool, sqlx::Error> {
-    if !sqlx::Sqlite::database_exists(db_path).await.unwrap_or(false) {
-        sqlx::Sqlite::create_database(db_path).await?;
-    }
+/// Options for a database file. By path and not by a sqlite: URL: in a URL "?" and "%20"
+/// have a meaning, and a folder with such a name would lead to another file.
+pub fn file_options(path: &std::path::Path) -> SqliteConnectOptions {
+    SqliteConnectOptions::new().filename(path)
+}
 
+pub async fn init_db(db_path: &std::path::Path) -> Result<SqlitePool, sqlx::Error> {
     // Both pragmas set explicitly (v0.9.88). Checked against sqlx-sqlite 0.8.6
     // rather than assumed: in its default pragma map journal_mode and synchronous
     // are both `None` — sqlx sets neither. (foreign_keys is the exception, forced
@@ -30,13 +31,14 @@ pub async fn init_db(db_path: &str) -> Result<SqlitePool, sqlx::Error> {
     // Via connect options, not `PRAGMA` on the pool: synchronous is per
     // connection, and a pool opens connections on demand — a one-off query would
     // configure exactly one of them.
-    let options = db_path
-        .parse::<SqliteConnectOptions>()?
+    let options = file_options(db_path)
+        .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
         .synchronous(SqliteSynchronous::Full);
     let pool = SqlitePool::connect_with(options).await?;
 
-    sqlx::migrate!("./src/db/migrations")
+    super::migrator::adopt_checksums(&pool).await?;
+    super::migrator::MIGRATOR
         .run(&pool)
         .await
         .map_err(|e: sqlx::migrate::MigrateError| sqlx::Error::Protocol(e.to_string()))?;
@@ -49,12 +51,99 @@ mod tests {
     use super::*;
     use sqlx::Row;
 
-    // init_db works with a file-backed DB (create_database/database_exists), so we
-    // test against a temporary file rather than sqlite::memory:.
-    fn temp_db_url() -> (String, std::path::PathBuf) {
-        let path = std::env::temp_dir()
-            .join(format!("kriptag-test-{}.db", uuid::Uuid::new_v4()));
-        (format!("sqlite:{}?mode=rwc", path.display()), path)
+    // init_db works with a file-backed DB, so we test against a temporary file rather
+    // than sqlite::memory:.
+    fn temp_db() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("kriptag-test-{}.db", uuid::Uuid::new_v4()))
+    }
+
+    async fn exec(pool: &SqlitePool, sql: &str) {
+        for s in sql.split(";;") {
+            sqlx::query(s).execute(pool).await.unwrap_or_else(|e| panic!("{s}: {e}"));
+        }
+    }
+
+    // A database as it was after migration `last`, with some data, then opened by init_db.
+    async fn upgraded(last: i64, data: &str) -> (SqlitePool, std::path::PathBuf) {
+        use sqlx::migrate::Migrator;
+        let path = temp_db();
+        let pool = SqlitePool::connect_with(file_options(&path).create_if_missing(true)).await.unwrap();
+        let old = Migrator {
+            migrations: super::super::migrator::MIGRATOR.iter().filter(|m| m.version <= last).cloned().collect::<Vec<_>>().into(),
+            ..Migrator::DEFAULT
+        };
+        old.run(&pool).await.unwrap();
+        exec(&pool, data).await;
+        pool.close().await;
+        (init_db(&path).await.expect("старая база не открылась"), path)
+    }
+
+    // The comments of 19 migrations were translated after release, so databases from
+    // before that carry other checksums; a Windows build may carry CRLF ones.
+    #[tokio::test]
+    async fn a_database_with_earlier_checksums_opens() {
+        use sha2::{Digest, Sha384};
+        let path = temp_db();
+        let pool = init_db(&path).await.unwrap();
+        for m in super::super::migrator::MIGRATOR.iter() {
+            let crlf = m.sql.replace("\r\n", "\n").replace('\n', "\r\n");
+            sqlx::query("UPDATE _sqlx_migrations SET checksum = ? WHERE version = ?")
+                .bind(Sha384::digest(crlf.as_bytes()).to_vec()).bind(m.version)
+                .execute(&pool).await.unwrap();
+        }
+        // The text of 0016 as it was on 2026-07-16.
+        exec(&pool, "UPDATE _sqlx_migrations SET checksum = x'90d49b239fcbac8e' WHERE version = 16").await;
+        pool.close().await;
+        init_db(&path).await.expect("прежние контрольные суммы не приняты").close().await;
+
+        let pool = init_db(&path).await.unwrap();
+        exec(&pool, "UPDATE _sqlx_migrations SET checksum = x'00' WHERE version = 16").await;
+        pool.close().await;
+        assert!(init_db(&path).await.is_err(), "принята чужая миграция");
+        cleanup(&path);
+    }
+
+    #[tokio::test]
+    async fn a_folder_with_url_characters_holds_the_database() {
+        let dir = std::env::temp_dir().join(format!("kriptag %20 {}", uuid::Uuid::new_v4()));
+        #[cfg(unix)]
+        let dir = dir.join("a?b");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("data.db");
+        init_db(&path).await.unwrap().close().await;
+        assert!(path.exists(), "база создана в другом месте");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn upgrade_cleans_up_duplicates() {
+        let (pool, path) = upgraded(33, "
+            INSERT INTO projects (id, name, created_at) VALUES ('p', 'п', '2026-01-01');;
+            INSERT INTO project_goal_history (id, project_id, period_key, done_mins, recorded_at) VALUES
+                ('1', 'p', '2026-01-05', 1, '2026-01-05T10:00:00+00:00'),
+                ('2', 'p', '2026-01-05', 2, '2026-01-05T10:01:00+00:00'),
+                ('3', 'p', '2026-01-12', 9, '2026-01-12T10:00:00+00:00');;
+            INSERT INTO task_sessions (id, task_id, started_at, ended_at) VALUES
+                ('a', 't', '2026-01-01T10:00:00+00:00', NULL),
+                ('b', 't', '2026-01-01T10:00:01+00:00', NULL),
+                ('c', 't', '2026-01-01T09:00:00+00:00', '2026-01-01T09:30:00+00:00');;
+            INSERT INTO tasks (id, title, created_at, updated_at) VALUES ('t', 'Купить ёлку', '2026-01-01', '2026-01-01')
+        ").await;
+        let kept: Vec<String> = sqlx::query_scalar("SELECT id FROM project_goal_history ORDER BY id")
+            .fetch_all(&pool).await.unwrap();
+        assert_eq!(kept, ["2", "3"]);
+        let open: Vec<String> = sqlx::query_scalar("SELECT id FROM task_sessions WHERE ended_at IS NULL")
+            .fetch_all(&pool).await.unwrap();
+        assert_eq!(open, ["b"]);
+        assert!(sqlx::query("INSERT INTO task_sessions (id, task_id, started_at) VALUES ('d', 't', '2026')")
+            .execute(&pool).await.is_err(), "вторая открытая сессия принята базой");
+        // Existing tasks are searchable by the folded spelling, and survive an edit.
+        exec(&pool, "UPDATE tasks SET description = 'x' WHERE id = 't'").await;
+        let hits: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM tasks_fts WHERE tasks_fts MATCH 'елку'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(hits, 1);
+        pool.close().await;
+        cleanup(&path);
     }
 
     fn cleanup(path: &std::path::Path) {
@@ -65,8 +154,8 @@ mod tests {
 
     #[tokio::test]
     async fn init_db_creates_file_and_applies_all_migrations() {
-        let (url, path) = temp_db_url();
-        let pool = init_db(&url).await.expect("init_db failed");
+        let path = temp_db();
+        let pool = init_db(&path).await.expect("init_db failed");
 
         // Every key table from migrations 0001-0007 is present
         for table in ["tasks", "notes", "settings", "activity_log", "tasks_fts"] {
@@ -82,7 +171,7 @@ mod tests {
 
         // A second init_db over an existing file does not fail (idempotence)
         drop(pool);
-        let pool2 = init_db(&url).await.expect("повторный init_db упал");
+        let pool2 = init_db(&path).await.expect("повторный init_db упал");
         drop(pool2);
         cleanup(&path);
     }
@@ -97,8 +186,8 @@ mod tests {
     // pragma map leaves journal_mode and synchronous unset entirely.
     #[tokio::test]
     async fn wal_and_full_sync_are_pinned_not_inherited() {
-        let (url, path) = temp_db_url();
-        let pool = init_db(&url).await.unwrap();
+        let path = temp_db();
+        let pool = init_db(&path).await.unwrap();
 
         let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
             .fetch_one(&pool)
@@ -133,14 +222,14 @@ mod tests {
 
         // The half that sqlx cannot give us: a database handed over in `delete`
         // mode is switched to WAL by init_db.
-        let (url2, path2) = temp_db_url();
-        let legacy = SqlitePool::connect(&url2).await.unwrap();
+        let path2 = temp_db();
+        let legacy = SqlitePool::connect_with(file_options(&path2).create_if_missing(true)).await.unwrap();
         sqlx::query("PRAGMA journal_mode=DELETE").execute(&legacy).await.unwrap();
         let before: String = sqlx::query_scalar("PRAGMA journal_mode").fetch_one(&legacy).await.unwrap();
         assert_eq!(before.to_lowercase(), "delete", "подготовка теста не сработала");
         legacy.close().await;
 
-        let pool2 = init_db(&url2).await.unwrap();
+        let pool2 = init_db(&path2).await.unwrap();
         let after: String = sqlx::query_scalar("PRAGMA journal_mode").fetch_one(&pool2).await.unwrap();
         assert_eq!(
             after.to_lowercase(),
@@ -157,8 +246,8 @@ mod tests {
         // Regression for the 0004 bug: the tasks_fts triggers must work by rowid,
         // otherwise the index diverges after an UPDATE and MATCH fails as
         // "malformed".
-        let (url, path) = temp_db_url();
-        let pool = init_db(&url).await.unwrap();
+        let path = temp_db();
+        let pool = init_db(&path).await.unwrap();
 
         sqlx::query(
             "INSERT INTO tasks (id, title, created_at, updated_at)
@@ -220,8 +309,8 @@ mod tests {
     // connection. Hence: assert the pragma where the app opens its pool.
     #[tokio::test]
     async fn foreign_keys_are_enforced_so_cascades_actually_fire() {
-        let (url, path) = temp_db_url();
-        let pool = init_db(&url).await.unwrap();
+        let path = temp_db();
+        let pool = init_db(&path).await.unwrap();
 
         let fk: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
             .fetch_one(&pool).await.unwrap();

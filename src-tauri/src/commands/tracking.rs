@@ -22,18 +22,21 @@ pub async fn start_task_tracking(
 }
 
 pub async fn start_task_tracking_impl(pool: &SqlitePool, task_id: &str) -> AppResult<ActiveSession> {
-    // 1. Close any open session
-    sqlx::query("UPDATE task_sessions SET ended_at = ? WHERE ended_at IS NULL")
-        .bind(Utc::now().to_rfc3339())
-        .execute(pool)
-        .await?;
+    // One write transaction, or two quick clicks both close first and both open after.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
-    // 2. Check that the task exists
+    // 1. Check that the task exists
     let title: String = sqlx::query_scalar("SELECT title FROM tasks WHERE id = ?")
         .bind(task_id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(|| AppError::Other("Задача не найдена".into()))?;
+
+    // 2. Close any open session
+    sqlx::query("UPDATE task_sessions SET ended_at = ? WHERE ended_at IS NULL")
+        .bind(Utc::now().to_rfc3339())
+        .execute(&mut *tx)
+        .await?;
 
     // 3. Open a new session
     let now = Utc::now();
@@ -49,16 +52,17 @@ pub async fn start_task_tracking_impl(pool: &SqlitePool, task_id: &str) -> AppRe
     .bind(uuid::Uuid::new_v4().to_string())
     .bind(task_id)
     .bind(&session.started_at)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
 
     // 4. Move the task to InProgress
     sqlx::query("UPDATE tasks SET status = 'InProgress', updated_at = ? WHERE id = ?")
         .bind(&now.to_rfc3339())
         .bind(task_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
 
+    tx.commit().await?;
     Ok(session)
 }
 

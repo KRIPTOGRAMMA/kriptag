@@ -142,7 +142,7 @@
     (db.taskDeps ?? [])
       .filter((d) => d.task_id === taskId)
       .map((d) => findTask(d.blocker_id))
-      .filter((b) => b && !b.completed_at && !b.hidden && !b.deleted_at)
+      .filter((b) => b && !b.completed_at && !b.hidden && b.status !== "Archived" && !b.deleted_at)
       .map((b) => ({ id: b.id, title: b.title }));
   // Локальная дата YYYY-MM-DD из ISO-метки (зеркало 'localtime' в SQLite)
   const localDayKey = (iso) => {
@@ -498,6 +498,7 @@
     delete_category: ({ id }) => {
       if (id === "Other") throw "Категорию «Другое» нельзя удалить — это фолбэк";
       for (const t of db.tasks) if (t.category === id) t.category = "Other";
+      for (const l of db.smartLists ?? []) if (l.filter?.category === id) l.filter.category = "Other";
       db.categories = db.categories.filter((c) => c.id !== id);
       persist();
     },

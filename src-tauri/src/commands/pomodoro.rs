@@ -83,7 +83,7 @@ pub async fn get_pomodoro_stats_impl(pool: &SqlitePool, now: DateTime<Utc>) -> A
 // not be over yet.
 async fn task_streak_impl(pool: &SqlitePool, now: DateTime<Utc>) -> AppResult<i64> {
     let rows = sqlx::query(
-        "SELECT DISTINCT date(completed_at, 'localtime') as d FROM tasks WHERE completed_at IS NOT NULL"
+        "SELECT DISTINCT date(completed_at, 'localtime') as d FROM task_finishes"
     )
     .fetch_all(pool)
     .await?;

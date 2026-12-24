@@ -1,5 +1,6 @@
 use std::fs::{self, File};
 use std::io::Read;
+use crate::db::{file_options, migrator::{adopt_checksums, applied_migrations, same_migration, MIGRATOR}};
 use std::path::{Path, PathBuf};
 use zip::ZipWriter;
 use zip::ZipArchive;
@@ -151,7 +152,10 @@ pub async fn import_impl(data_dir: &Path, path: &str) -> AppResult<()> {
     // no window, no message.
     let prepared = async {
         validate_import_db(&staging_path).await?;
-        adopt_line_endings(&staging_path).await?;
+        let staged = sqlx::SqlitePool::connect_with(file_options(&staging_path)).await?;
+        let adopted = adopt_checksums(&staged).await;
+        staged.close().await;
+        adopted?;
         restore_images(&mut archive, data_dir)
     }
     .await;
@@ -210,8 +214,7 @@ pub async fn preview_import(
 async fn preview_from_file(live: &sqlx::SqlitePool, file: &Path) -> AppResult<ImportPreview> {
     validate_import_db(file).await?;
 
-    let url = format!("sqlite:{}?mode=ro", file.display());
-    let snap = sqlx::SqlitePool::connect(&url)
+    let snap = sqlx::SqlitePool::connect_with(file_options(file).read_only(true))
         .await
         .map_err(|_| AppError::Other("Файл не является базой данных Kriptag.".into()))?;
 
@@ -276,8 +279,7 @@ async fn preview_from_file(live: &sqlx::SqlitePool, file: &Path) -> AppResult<Im
 // database of *this* app. The second one is the realistic mistake — picking a
 // backup belonging to some other program.
 async fn validate_import_db(staging: &Path) -> AppResult<()> {
-    let url = format!("sqlite:{}?mode=ro", staging.display());
-    let pool = sqlx::SqlitePool::connect(&url)
+    let pool = sqlx::SqlitePool::connect_with(file_options(staging).read_only(true))
         .await
         .map_err(|_| AppError::Other("Файл не является базой данных Kriptag.".into()))?;
 
@@ -307,59 +309,19 @@ async fn validate_import_db(staging: &Path) -> AppResult<()> {
         // sqlx refuses to open a database with a migration it does not know, and by
         // then the live file has already been replaced: the app would not start again.
         for (version, checksum) in applied_migrations(&pool).await {
-            let known = MIGRATOR.iter().find(|m| m.version == version);
-            if !known.is_some_and(|m| same_migration(m, &checksum)) {
+            let Some(known) = MIGRATOR.iter().find(|m| m.version == version) else {
                 return Err(AppError::Other(
                     "Копия сделана в более новой версии Kriptag. Сначала обновите приложение.".into(),
                 ));
+            };
+            if !same_migration(known, &checksum) {
+                return Err(AppError::Other("База в копии устроена иначе, чем ожидает эта версия Kriptag.".into()));
             }
         }
         Ok(())
     })
     .await;
 
-    pool.close().await;
-    result
-}
-
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./src/db/migrations");
-
-async fn applied_migrations(pool: &sqlx::SqlitePool) -> Vec<(i64, Vec<u8>)> {
-    // No such table means no migrations ran there; the app will run them itself.
-    sqlx::query_as("SELECT version, checksum FROM _sqlx_migrations")
-        .fetch_all(pool)
-        .await
-        .unwrap_or_default()
-}
-
-// The checksum covers the raw bytes of the .sql file, and a Windows checkout may turn
-// LF into CRLF. The same migration then carries two checksums, one per platform.
-fn same_migration(m: &sqlx::migrate::Migration, checksum: &[u8]) -> bool {
-    use sha2::{Digest, Sha384};
-    let lf = m.sql.replace("\r\n", "\n");
-    checksum == m.checksum.as_ref()
-        || checksum == Sha384::digest(lf.as_bytes()).as_slice()
-        || checksum == Sha384::digest(lf.replace('\n', "\r\n").as_bytes()).as_slice()
-}
-
-// Gives a copy from the other platform the checksums this build expects; otherwise
-// sqlx takes the difference in line endings for a modified migration.
-async fn adopt_line_endings(staging: &Path) -> AppResult<()> {
-    let pool = sqlx::SqlitePool::connect(&format!("sqlite:{}", staging.display())).await?;
-    let result = async {
-        for (version, checksum) in applied_migrations(&pool).await {
-            let Some(m) = MIGRATOR.iter().find(|m| m.version == version) else { continue };
-            if checksum != m.checksum.as_ref() {
-                sqlx::query("UPDATE _sqlx_migrations SET checksum = ? WHERE version = ?")
-                    .bind(m.checksum.as_ref())
-                    .bind(version)
-                    .execute(&pool)
-                    .await?;
-            }
-        }
-        Ok(())
-    }
-    .await;
     pool.close().await;
     result
 }

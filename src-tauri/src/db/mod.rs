@@ -1,2 +1,3 @@
+pub mod migrator;
 mod sqlite;
-pub use sqlite::init_db;
+pub use sqlite::{file_options, init_db};

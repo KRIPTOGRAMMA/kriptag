@@ -67,7 +67,7 @@ pub async fn get_tasks(
 }
 
 pub async fn get_tasks_impl(pool: &SqlitePool) -> AppResult<Vec<Task>> {
-    let rows = sqlx::query_as::<_, TaskRow>("SELECT * FROM tasks WHERE deleted_at IS NULL ORDER BY sort_order")
+    let rows = sqlx::query_as::<_, TaskRow>("SELECT * FROM tasks WHERE deleted_at IS NULL ORDER BY sort_order, rowid")
         .fetch_all(pool)
         .await?;
 
@@ -385,7 +385,7 @@ pub async fn complete_task_impl(pool: &SqlitePool, id: String) -> AppResult<Task
   // A recurring task moves to a new deadline, so the old notified_* flags refer
   // to the PREVIOUS one. Without resetting them the scheduler would never notify
   // about this task again (this used to be a bug: the flags were never reset).
-  let mut reset_notifications = false;
+  let mut run_finished = false;
 
   // Cascade onto subtasks. For a one-off task "completed" means its whole
   // checklist is closed — otherwise the history holds a Done task with unchecked
@@ -416,7 +416,7 @@ pub async fn complete_task_impl(pool: &SqlitePool, id: String) -> AppResult<Task
       // place in the list after "complete": clicking ✓ visibly does nothing and
       // the task cannot be closed.
       task.status = "Todo".to_string();
-      reset_notifications = true;
+      run_finished = true;
       subtasks_done = false;
     }
   }
@@ -450,15 +450,24 @@ pub async fn complete_task_impl(pool: &SqlitePool, id: String) -> AppResult<Task
   .bind(task.completed_at.map(|d| d.to_rfc3339()))
   .bind(task.updated_at.to_rfc3339())
   .bind(task.scheduled_at.map(|d| d.to_rfc3339()))
-  .bind(reset_notifications)
-  .bind(reset_notifications)
-  .bind(reset_notifications)
-  .bind(reset_notifications)
+  .bind(run_finished)
+  .bind(run_finished)
+  .bind(run_finished)
+  .bind(run_finished)
   .bind(&id)
   .execute(&mut *tx)
   .await?;
 
   stop_tracking_of(&mut tx, &id, now).await?;
+
+  // completed_at stays empty for a repeat; the statistics find the run here.
+  if run_finished {
+    sqlx::query("INSERT INTO task_runs (task_id, completed_at) VALUES (?, ?)")
+      .bind(&id)
+      .bind(now.to_rfc3339())
+      .execute(&mut *tx)
+      .await?;
+  }
 
   tx.commit().await?;
 
@@ -490,16 +499,36 @@ pub async fn reorder_tasks_impl(pool: &SqlitePool, ids: Vec<String>) -> AppResul
     if ids.len() < 2 {
         return Ok(());
     }
+    // One write transaction: two quick drags must not read the same values and hand them
+    // out twice.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let placeholders = vec!["?"; ids.len()].join(",");
     let sql = format!("SELECT id, sort_order FROM tasks WHERE id IN ({placeholders})");
-    let mut q = sqlx::query_as::<_, (String, i64)>(&sql);
-    for id in &ids {
-        q = q.bind(id);
-    }
-    let rows = q.fetch_all(pool).await?;
-    let existing: std::collections::HashSet<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
-    let mut orders: Vec<i64> = rows.iter().map(|(_, o)| *o).collect();
-    orders.sort_unstable();
+    let mut renumbered = false;
+    let (existing, orders) = loop {
+        let mut q = sqlx::query_as::<_, (String, i64)>(&sql);
+        for id in &ids {
+            q = q.bind(id);
+        }
+        let rows = q.fetch_all(&mut *tx).await?;
+        let mut orders: Vec<i64> = rows.iter().map(|(_, o)| *o).collect();
+        orders.sort_unstable();
+        // Tasks sharing a value cannot be told apart by handing the same values out
+        // again, so the whole table gets distinct ones first, in the order it has now.
+        if !renumbered && orders.windows(2).any(|w| w[0] == w[1]) {
+            sqlx::query(
+                "UPDATE tasks SET sort_order = n.pos
+                 FROM (SELECT rowid AS rid, ROW_NUMBER() OVER (ORDER BY sort_order, rowid) AS pos FROM tasks) AS n
+                 WHERE tasks.rowid = n.rid",
+            )
+            .execute(&mut *tx)
+            .await?;
+            renumbered = true;
+            continue;
+        }
+        let existing: std::collections::HashSet<String> = rows.into_iter().map(|(id, _)| id).collect();
+        break (existing, orders);
+    };
 
     // Unknown ids (a race with deletion) are dropped BEFORE the zip, otherwise
     // the values would be handed out shifted, to the wrong tasks.
@@ -508,9 +537,10 @@ pub async fn reorder_tasks_impl(pool: &SqlitePool, ids: Vec<String>) -> AppResul
         sqlx::query("UPDATE tasks SET sort_order = ? WHERE id = ?")
             .bind(ord)
             .bind(id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
     }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -532,8 +562,7 @@ pub async fn search_tasks_impl(pool: &SqlitePool, query: String) -> AppResult<Ve
   // " - : ( ) and AND/OR/NOT are FTS5 syntax, not text. A hyphen in a title
   // ("buy bread-2") already failed with "no such column: 2". We wrap the input
   // as a quoted phrase prefix, which is safe for anything the user types.
-  let escaped = trimmed.replace('"', "\"\"");
-  let fts_query = format!("\"{}\"*", escaped);
+  let fts_query = crate::commands::notes::fts_phrase(trimmed);
 
   let rows = sqlx::query_as::<_, TaskRow>(
     "SELECT t.* FROM tasks t
@@ -569,8 +598,7 @@ pub async fn search_tasks_snippet_impl(pool: &SqlitePool, query: String) -> AppR
     return Ok(vec![]);
   }
 
-  let escaped = trimmed.replace('"', "\"\"");
-  let fts_query = format!("\"{}\"*", escaped);
+  let fts_query = crate::commands::notes::fts_phrase(trimmed);
 
   let rows = sqlx::query(
     "SELECT t.*,
@@ -729,6 +757,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tasks_sharing_a_position_can_be_reordered() {
+        let pool = test_pool().await;
+        let mut ids = vec![];
+        for title in ["а", "б", "в"] {
+            ids.push(create_task_impl(&pool, new_task(title)).await.unwrap().id);
+        }
+        sqlx::query("UPDATE tasks SET sort_order = 5").execute(&pool).await.unwrap();
+        reorder_tasks_impl(&pool, vec![ids[1].clone(), ids[0].clone()]).await.unwrap();
+        let titles: Vec<String> = get_tasks_impl(&pool).await.unwrap().into_iter().map(|t| t.title).collect();
+        assert_eq!(titles, ["б", "а", "в"]);
+    }
+
+    #[tokio::test]
+    async fn a_finished_run_of_a_repeat_counts_in_the_statistics() {
+        let pool = test_pool().await;
+        sqlx::query("INSERT INTO projects (id, name, created_at) VALUES ('p', 'п', '2026-01-01')")
+            .execute(&pool).await.unwrap();
+        let mut ct = new_task("зарядка");
+        ct.recurrence = Some(Recurrence::Daily);
+        ct.project_id = Some("p".into());
+        let t = create_task_impl(&pool, ct).await.unwrap();
+        complete_task_impl(&pool, t.id.clone()).await.unwrap();
+        complete_task_impl(&pool, t.id.clone()).await.unwrap();
+
+        let p = &crate::commands::projects::get_projects_impl(&pool).await.unwrap()[0];
+        assert_eq!((p.goal_done_tasks, p.task_total, p.task_done), (2, 1, 0));
+        let days = crate::commands::monitor::get_task_completions_by_day_impl(&pool).await.unwrap();
+        assert_eq!(days.iter().map(|d| d.completed).sum::<i64>(), 2);
+        // Purging the task takes its runs along.
+        purge_deleted_task_impl(&pool, t.id).await.unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM task_runs").fetch_one(&pool).await.unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn an_archived_task_does_not_block() {
+        let pool = test_pool().await;
+        let a = create_task_impl(&pool, new_task("а")).await.unwrap();
+        let b = create_task_impl(&pool, new_task("б")).await.unwrap();
+        crate::commands::dependencies::add_task_dependency_impl(&pool, &a.id, &b.id).await.unwrap();
+        assert!(complete_task_impl(&pool, a.id.clone()).await.is_err());
+        sqlx::query("UPDATE tasks SET status = 'Archived' WHERE id = ?").bind(&b.id).execute(&pool).await.unwrap();
+        assert!(complete_task_impl(&pool, a.id).await.is_ok());
+    }
+
+    #[tokio::test]
     async fn finishing_or_deleting_a_task_stops_its_timer() {
         use crate::commands::tracking::{get_active_session_impl, start_task_tracking_impl};
         let pool = test_pool().await;
@@ -756,6 +830,12 @@ mod tests {
         ct.description = Some("купить молоко и хлеб".into());
         ct.tags = vec!["дом".into()];
         create_task_impl(&pool, ct).await.unwrap();
+        let mut ct = new_task("Купить ёлку");
+        ct.description = None;
+        create_task_impl(&pool, ct).await.unwrap();
+        for q in ["елку", "ёлку"] {
+            assert_eq!(search_tasks_impl(&pool, q.into()).await.unwrap().len(), 1, "{q}");
+        }
         let found = search_tasks_snippet_impl(&pool, "молоко".into()).await.unwrap();
         assert_eq!(found[0].snippet, "купить <mark>молоко</mark> и хлеб");
     }

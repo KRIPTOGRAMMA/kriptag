@@ -982,8 +982,7 @@ pub fn run() {
             std::fs::create_dir_all(&db_path)
                 .expect("Failed to create app data dir");
             let imported = commands::backup::apply_pending_import(&db_path);
-            let db_url = format!("sqlite:{}?mode=rwc", db_path.join("data.db").display());
-            let pool: sqlx::SqlitePool = init_db(&db_url).await.expect("Failed to init DB");
+            let pool: sqlx::SqlitePool = init_db(&db_path.join("data.db")).await.expect("Failed to init DB");
 
             // The imported database brings the backup clock of the copy with it,
             // which would trigger an immediate "overdue" backup and burn a

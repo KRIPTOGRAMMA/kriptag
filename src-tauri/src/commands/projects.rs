@@ -114,8 +114,9 @@ pub async fn get_projects_at(pool: &SqlitePool, now: DateTime<Utc>) -> AppResult
                 p.goal_tasks, p.goal_mins, p.goal_period, p.notified_goal,
                 COUNT(t.id) AS task_total,
                 COALESCE(SUM(t.completed_at IS NOT NULL), 0) AS task_done,
-                COALESCE(SUM(t.completed_at IS NOT NULL
-                             AND t.completed_at >= CASE p.goal_period WHEN 'month' THEN ? ELSE ? END), 0)
+                (SELECT COUNT(*) FROM task_finishes f
+                 WHERE f.project_id = p.id
+                   AND f.completed_at >= CASE p.goal_period WHEN 'month' THEN ? ELSE ? END)
                     AS goal_done_tasks,
                 COALESCE((
                   SELECT SUM(

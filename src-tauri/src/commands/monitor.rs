@@ -64,8 +64,7 @@ pub async fn get_task_completions_by_day_impl(pool: &SqlitePool) -> AppResult<Ve
     // and get_completions_for_day group things the same way.
     let rows = sqlx::query(
       "SELECT date(completed_at, 'localtime') as date, COUNT(*) as completed
-       FROM tasks
-       WHERE completed_at IS NOT NULL
+       FROM task_finishes
        GROUP BY date(completed_at, 'localtime')"
     )
     .fetch_all(pool)
@@ -84,8 +83,7 @@ pub async fn get_category_distribution(pool: State<'_, SqlitePool>) -> AppResult
 pub async fn get_category_distribution_impl(pool: &SqlitePool) -> AppResult<Vec<CategoryCount>> {
     let rows = sqlx::query(
         "SELECT category, COUNT(*) as count
-         FROM tasks
-         WHERE completed_at IS NOT NULL
+         FROM task_finishes
          GROUP BY category"
     )
     .fetch_all(pool)
@@ -106,11 +104,17 @@ pub async fn get_active_idle_ratio_impl(pool: &SqlitePool) -> AppResult<ActiveId
     // "Today" and "this week" are local spans: at 02:00 in UTC+5 a UTC-based
     // "today" still reports yesterday's figures, which is precisely when the user
     // is looking at a fresh day and seeing stale numbers.
+    //
+    // The bare comparison on timestamp only narrows the rows down through the index, with
+    // a day or two to spare for any time zone; the local date decides.
     let (today_active, today_idle) =
-        state_sums(pool, "date(timestamp, 'localtime') = date('now', 'localtime')").await?;
+        state_sums(
+            pool,
+            "timestamp >= date('now', '-2 days') AND date(timestamp, 'localtime') = date('now', 'localtime')",
+        ).await?;
     let (week_active, week_idle) = state_sums(
         pool,
-        "date(timestamp, 'localtime') >= date('now', 'localtime', '-6 days')",
+        "timestamp >= date('now', '-8 days') AND date(timestamp, 'localtime') >= date('now', 'localtime', '-6 days')",
     )
     .await?;
     Ok(ActiveIdleRatio { today_active, today_idle, week_active, week_idle })
@@ -148,7 +152,8 @@ pub async fn get_block_idle_impl(pool: &SqlitePool, date: &str) -> AppResult<Vec
 
     let ticks = sqlx::query(
         "SELECT timestamp, duration_secs, state FROM activity_log
-         WHERE date(timestamp, 'localtime') = date(?)"
+         WHERE timestamp >= date(?1, '-2 days') AND timestamp < date(?1, '+3 days')
+           AND date(timestamp, 'localtime') = date(?1)"
     )
     .bind(date)
     .fetch_all(pool)
@@ -395,13 +400,15 @@ pub async fn get_domain_usage_impl(pool: &SqlitePool, days: i64) -> AppResult<Ve
         "SELECT domain, SUM(duration_secs) / 60 AS minutes
          FROM activity_log
          WHERE state = 'Active' AND domain IS NOT NULL AND domain != ''
-           AND timestamp >= datetime('now', ?)
+           AND timestamp >= ?
          GROUP BY domain
          HAVING minutes > 0
          ORDER BY minutes DESC
          LIMIT 10"
     )
-    .bind(format!("-{} days", days.max(1)))
+    // Made in Rust, like the stored values: datetime('now') has a space instead of "T",
+    // and as text the whole first day passed.
+    .bind((chrono::Utc::now() - chrono::Duration::days(days.max(1))).to_rfc3339())
     .fetch_all(pool)
     .await?;
 
@@ -475,9 +482,10 @@ pub async fn get_completions_for_day(pool: State<'_, SqlitePool>, date: String) 
 
 pub async fn get_completions_for_day_impl(pool: &SqlitePool, date: String) -> AppResult<Vec<DayCompletion>> {
     let rows = sqlx::query(
-        "SELECT id, title FROM tasks
-         WHERE completed_at IS NOT NULL AND date(completed_at, 'localtime') = ?
-         ORDER BY completed_at",
+        // Once per task, even when a repeat was finished twice that day.
+        "SELECT task_id AS id, title FROM task_finishes
+         WHERE date(completed_at, 'localtime') = ?
+         GROUP BY task_id ORDER BY MIN(completed_at)",
     )
     .bind(&date)
     .fetch_all(pool)
@@ -513,7 +521,8 @@ pub async fn get_hourly_activity_impl(pool: &SqlitePool, days: i64) -> AppResult
                 SUM(duration_secs) / 60 AS minutes
          FROM activity_log
          WHERE state = 'Active'
-           AND date(timestamp, 'localtime') >= date('now', 'localtime', ?)
+           AND timestamp >= date('now', ?1, '-2 days')
+           AND date(timestamp, 'localtime') >= date('now', 'localtime', ?1)
          GROUP BY weekday, hour",
     )
     .bind(&since)

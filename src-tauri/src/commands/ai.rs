@@ -658,7 +658,7 @@ async fn period_summary(pool: &SqlitePool, days: i64, label: &str, lang: crate::
     let since = (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
 
     let done: Vec<String> = sqlx::query(
-        "SELECT title FROM tasks WHERE completed_at IS NOT NULL AND completed_at >= ? ORDER BY completed_at",
+        "SELECT title FROM task_finishes WHERE completed_at >= ? ORDER BY completed_at",
     )
     .bind(&since)
     .fetch_all(pool)

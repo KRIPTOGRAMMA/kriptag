@@ -60,7 +60,7 @@ pub async fn status_payload(pool: &SqlitePool, now: DateTime<Utc>) -> Result<Sta
     // Time blocks of today's local day (not Done, not hidden)
     let rows = sqlx::query(
         "SELECT title, scheduled_at, COALESCE(scheduled_mins, 60) AS mins FROM tasks
-         WHERE hidden = 0 AND status != 'Done' AND scheduled_at IS NOT NULL AND deleted_at IS NULL",
+         WHERE hidden = 0 AND status NOT IN ('Done', 'Archived') AND scheduled_at IS NOT NULL AND deleted_at IS NULL",
     )
     .fetch_all(pool)
     .await?;
@@ -138,7 +138,7 @@ pub async fn status_payload(pool: &SqlitePool, now: DateTime<Utc>) -> Result<Sta
         "SELECT COUNT(*) AS due,
                 SUM(CASE WHEN deadline < ? THEN 1 ELSE 0 END) AS overdue
          FROM tasks
-         WHERE hidden = 0 AND status != 'Done' AND deadline IS NOT NULL AND deadline < ? AND deleted_at IS NULL",
+         WHERE hidden = 0 AND status NOT IN ('Done', 'Archived') AND deadline IS NOT NULL AND deadline < ? AND deleted_at IS NULL",
     )
     .bind(now.to_rfc3339())
     .bind(tomorrow_utc.to_rfc3339())
@@ -274,7 +274,7 @@ async fn open_readonly() -> Option<SqlitePool> {
     if !path.exists() {
         return None;
     }
-    SqlitePool::connect(&format!("sqlite:{}?mode=ro", path.display()))
+    SqlitePool::connect_with(crate::db::file_options(&path).read_only(true))
         .await
         .ok()
 }
