@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { describeError, runGuarded } from "./guard";
+import { describeError, runEach, runGuarded } from "./guard";
 
 describe("describeError", () => {
   // Rust commands invoked through invoke return a string rather than an Error. That
@@ -83,5 +83,27 @@ describe("сторы пользуются общим guard", () => {
       })
       .map(([path]) => path);
     expect(offenders).toEqual([]);
+  });
+});
+
+describe("runEach", () => {
+  it("отказ одной строки не мешает остальным и называется в ответе", async () => {
+    const done: string[] = [];
+    const r = await runEach(["a", "b", "c"], async (id) => {
+      if (id === "b") throw "нельзя";
+      done.push(id);
+    });
+    expect(done).toEqual(["a", "c"]);
+    expect(r).toEqual({ failed: ["b"], error: "нельзя" });
+  });
+
+  it("заблокированная задача проходит, когда выполнена её блокирующая", async () => {
+    const done = new Set<string>();
+    const r = await runEach(["blocked", "blocker"], async (id) => {
+      if (id === "blocked" && !done.has("blocker")) throw "сначала другая";
+      done.add(id);
+    });
+    expect([...done]).toEqual(["blocker", "blocked"]);
+    expect(r).toEqual({ failed: [], error: null });
   });
 });

@@ -27,6 +27,8 @@ export interface UiState {
   boardColWidths: Record<string, number>;
   noteViewMode: string;
   noteId: string | null;
+  // Renamed notes whose links in the other notes still carry the old title: id → title.
+  pendingRenames: Record<string, string>;
 }
 
 // A partial value is the normal case, not an error: a state written by an older

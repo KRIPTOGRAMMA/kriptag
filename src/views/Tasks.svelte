@@ -21,7 +21,8 @@
   import ContextMenu from "../lib/components/ContextMenu.svelte";
   import type { Task, Subtask, Category, CreateTaskPayload, UpdateTaskPayload, Project, GoalSnapshot, ActiveSession, SmartListFilter } from "../lib/types";
   import { hhmm, localeTag } from "../lib/datetime";
-  import { isTypingTarget, actionForKey, nextIndex, reconcileIndex } from "../lib/listnav";
+  import { isControl, isTypingTarget, actionForKey, nextIndex, reconcileIndex } from "../lib/listnav";
+  import { describeError, runEach } from "../lib/guard";
   import { unblockCounts } from "../lib/blockers";
   import { deadlineInfo, groupByDay } from "../lib/taskDates";
   import { loadUiState, saveUiState, restoreOneOf, restoreValid, restoreNumber, restoreNumberMap } from "../lib/uistate";
@@ -389,7 +390,12 @@
   }
 
   let searchQuery = $state("");
-  let searchResults = $state<Task[]>([]);
+  // Ids rather than the tasks found: the rows are edited right in the results.
+  let searchIds = $state<string[]>([]);
+  let searchSeq = 0;
+  const searchResults = $derived(
+    searchIds.map(id => taskStore.tasks.find(t => t.id === id)).filter(t => t !== undefined && !t.hidden) as Task[],
+  );
   let isSearching = $state(false);
 
   let aiLoadingId: string | null = $state(null);
@@ -399,40 +405,40 @@
   let trackingId: string | null = $state(null);
 
   onMount(() => {
-    api.getActiveSession().then(s => { trackingId = s?.task_id ?? null; }).catch(() => {});
+    void readTracking();
   });
 
-  // Completing via the row's ✓. Tracking must be stopped explicitly here: this path
-  // bypasses moveToStatus (which stops it the same way when leaving InProgress),
-  // and without that the timer kept ticking on an already-completed task.
+  // The backend also stops the timer itself, when the tracked task is completed or deleted.
+  async function readTracking() {
+    await api.getActiveSession().then(s => { trackingId = s?.task_id ?? null; }).catch(() => {});
+  }
+
   async function completeRow(task: Task) {
-    if (trackingId === task.id) {
-      await api.stopTaskTracking();
-      trackingId = null;
-    }
-    // An unsaved checklist edit is flushed BEFORE completing: the line below drops
-    // the panel's cache, and without the flush the edit would go with it. Verified:
-    // renaming while completing "immediately" lost not the text but the subtask
-    // itself — an empty list was left in the DB.
-    await flushSubs(task);
-    await taskStore.complete(task.id);
+    // Ticking the last box completes the task by itself. If that write is on its way, wait
+    // for it: a repeat would otherwise be completed twice.
+    await subsRuns[task.id];
+    const fresh = taskStore.tasks.find(t => t.id === task.id);
+    if (!fresh || fresh.hidden || fresh.deadline !== task.deadline) return;
+    // An unsaved checklist edit is flushed BEFORE completing: the panel's cache is dropped
+    // below, and the edit would go with it. It must not complete the task on its own.
+    if (!(await flushSubs(task, false))) return;
+    if (!(await taskStore.complete(task.id))) return;
     // The panel's cache must go: it lives separately from the store, so after the
     // checklist is reset (a recurring task moving to its next run) the screen would
-    // keep ticks that no longer exist in the DB. It also fixes a race — a deferred
-    // write arriving after the reset finds no text and does not restore the ticks.
+    // keep ticks that no longer exist in the DB.
     delete subsText[task.id];
+    await readTracking();
     projectStore.load();
   }
 
   async function toggleTracking(taskId: string) {
-    if (trackingId === taskId) {
-      await api.stopTaskTracking();
-      trackingId = null;
-    } else {
-      await api.startTaskTracking(taskId);
-      trackingId = taskId;
-    }
-    taskStore.load();
+    const ok = await taskStore.guarded(async () => {
+      if (trackingId === taskId) await api.stopTaskTracking();
+      else await api.startTaskTracking(taskId);
+    });
+    if (!ok) return;
+    await readTracking();
+    await taskStore.load();
   }
 
   // --- The board: one column per status from statusStore rather than a hardcoded
@@ -476,19 +482,18 @@
   // completion) — see api.completeTask/startTaskTracking; every other status,
   // including user-defined ones, is a plain update_task.
   async function moveToStatus(task: Task, statusId: string) {
-    if (task.status === "InProgress" && statusId !== "InProgress" && trackingId === task.id) {
-      await api.stopTaskTracking();
-      trackingId = null;
-    }
-    if (statusId === "Done") {
-      await api.completeTask(task.id);
-    } else if (statusId === "InProgress") {
-      await api.startTaskTracking(task.id);
-      trackingId = task.id;
-    } else {
-      await api.updateTask(task.id, { status: statusId });
-    }
-    await taskStore.load();
+    if (statusId === "Done") return completeRow(task);
+    const ok = await taskStore.guarded(async () => {
+      if (statusId === "InProgress") {
+        await api.startTaskTracking(task.id);
+      } else {
+        await api.updateTask(task.id, { status: statusId });
+        // Only once the move went through: a refused one must not stop the timer.
+        if (trackingId === task.id) await api.stopTaskTracking();
+      }
+    });
+    await readTracking();
+    if (ok) await taskStore.load();
   }
 
   let boardCreateStatus = $state("Todo");
@@ -517,6 +522,10 @@
   // the read-only TaskHistoryDetail rather than the editable TaskModal: otherwise
   // clicking a completed task in the day popup would open it as active for editing,
   // and a deadline or recurrence no longer means anything for something long done.
+  //
+  // The request may come before the list has loaded, or for a task the list does not
+  // have yet, so it is dropped only when a fresh list has no such task either.
+  let focusLoading = false;
   $effect(() => {
     const id = taskStore.focusTaskId;
     if (!id) return;
@@ -524,8 +533,15 @@
     if (task) {
       if (task.hidden) historyDetailTask = task;
       else editingTask = task;
+      taskStore.clearFocus();
+    } else if (!focusLoading) {
+      focusLoading = true;
+      untrack(() => void taskStore.load().then(() => {
+        focusLoading = false;
+        const wanted = taskStore.focusTaskId;
+        if (wanted && !taskStore.tasks.some(t => t.id === wanted)) taskStore.clearFocus();
+      }));
     }
-    taskStore.clearFocus();
   });
 
   async function handleCreate(data: CreateTaskPayload | UpdateTaskPayload) {
@@ -621,38 +637,59 @@
   }
 
   async function handleSearch() {
-    if (!searchQuery.trim()) { searchResults = []; return; }
+    const seq = ++searchSeq;
+    if (!searchQuery.trim()) { searchIds = []; isSearching = false; return; }
     isSearching = true;
-    searchResults = await taskStore.search(searchQuery);
+    const found = await taskStore.search(searchQuery);
+    if (seq !== searchSeq) return; // the query has changed since
+    if (found.some(f => !taskStore.tasks.some(t => t.id === f.id))) await taskStore.load();
+    if (seq !== searchSeq) return;
+    searchIds = found.map(f => f.id);
     isSearching = false;
   }
 
-  async function rewriteTask(id: string, title: string) {
+  // The answer comes as an event; only a refusal to start is known here.
+  async function askAi(id: string, ask: () => Promise<unknown>) {
     aiLoadingId = id;
     aiError = null;
-    await api.aiRewrite(id, title);
-  }
-
-  async function generateSubtasks(id: string, title: string) {
-    aiLoadingId = id;
-    aiError = null;
-    subtasksPreview = null;
-    await api.aiSubtasks(id, title);
-  }
-
-  // Add a single AI-suggested subtask as a checklist item under its parent task
-  async function acceptSubtask(parentId: string, title: string) {
-    await api.addSubtask(parentId, title);
-    await taskStore.load();
-  }
-
-  // Accept every suggested subtask at once
-  async function acceptAllSubtasks(parentId: string, items: string[]) {
-    for (const title of items) {
-      await api.addSubtask(parentId, title);
+    try {
+      await ask();
+    } catch (e) {
+      aiLoadingId = null;
+      aiError = describeError(e);
     }
+  }
+
+  const rewriteTask = (id: string, title: string) => askAi(id, () => api.aiRewrite(id, title));
+
+  function generateSubtasks(id: string, title: string) {
     subtasksPreview = null;
-    await taskStore.load();
+    return askAi(id, () => api.aiSubtasks(id, title));
+  }
+
+  // Adds AI-suggested subtasks as checklist items. Each one leaves the preview as soon as
+  // it is saved, so nothing is added twice — neither by "accept all" nor by a retry.
+  let acceptingSubtasks = $state(false);
+
+  async function acceptSubtasks(parentId: string, items: string[]) {
+    if (acceptingSubtasks) return;
+    acceptingSubtasks = true;
+    try {
+      const ok = await taskStore.guarded(async () => {
+        for (const title of items) {
+          await api.addSubtask(parentId, title);
+          if (subtasksPreview?.taskId !== parentId) continue;
+          const at = subtasksPreview.items.indexOf(title);
+          const rest = subtasksPreview.items.filter((_, i) => i !== at);
+          subtasksPreview = rest.length > 0 ? { taskId: parentId, items: rest } : null;
+        }
+      });
+      const failure = ok ? null : taskStore.error;
+      await taskStore.load();
+      if (failure) await taskStore.guarded(() => Promise.reject(failure));
+    } finally {
+      acceptingSubtasks = false;
+    }
   }
 
   async function toggleSubtask(id: string) {
@@ -673,6 +710,8 @@
   let subsBusy = $state<Record<string, boolean>>({});
   // Text that could not be saved: kept until the next edit saves it.
   let subsFailed: Record<string, boolean> = {};
+  // The write on its way, per task.
+  let subsRuns: Record<string, Promise<boolean>> = {};
 
   // The panel's text is kept separately from the store: while the user types the
   // store is re-read (by a neighbouring task, for instance) and would clobber the
@@ -731,32 +770,40 @@
     untrack(dropStaleSubsCache);
   });
 
-  async function flushSubs(task: Task) {
+  // False means the text is not saved. `complete` is whether ticking the last line may
+  // complete the task.
+  async function flushSubs(task: Task, complete = true): Promise<boolean> {
     clearTimeout(subsTimers[task.id]);
     delete subsTimers[task.id];
     // Typed while the previous write was on its way: it still has to be written.
-    if (subsBusy[task.id]) { scheduleSubsFlush(task); return; }
-    if (subsText[task.id] === undefined) return;
+    if (subsBusy[task.id]) { scheduleSubsFlush(task); return false; }
+    if (subsText[task.id] === undefined) return true;
     const current = parseChecklist(subsText[task.id]);
     const orig = (taskStore.tasks.find(t => t.id === task.id) ?? task).subtasks;
     const same =
       current.length === orig.length &&
       current.every((c, i) => c.title === orig[i].title && c.done === orig[i].done);
-    if (same) { delete subsFailed[task.id]; return; }
-    subsBusy[task.id] = true;
+    if (same) { delete subsFailed[task.id]; return true; }
+    subsRuns[task.id] = writeSubs(task.id, current, complete);
+    return subsRuns[task.id];
+  }
+
+  async function writeSubs(id: string, lines: ReturnType<typeof parseChecklist>, complete: boolean): Promise<boolean> {
+    subsBusy[id] = true;
     try {
-      const ok = await taskStore.guarded(async () => { await api.saveSubtasks(task.id, current); });
-      subsFailed[task.id] = !ok;
+      const ok = await taskStore.guarded(async () => { await api.saveSubtasks(id, lines, complete); });
+      subsFailed[id] = !ok;
       // Reloading would clear the error, and the text is still here to be saved.
-      if (!ok) return;
+      if (!ok) return false;
       await taskStore.load();
     } finally {
-      subsBusy[task.id] = false;
+      subsBusy[id] = false;
     }
     // After the write lands: the backend may have completed the task on its own
     // (the last subtask was ticked), and for a recurring one that clears the
     // checklist. Runs outside the finally so the flag is already down.
     dropStaleSubsCache();
+    return true;
   }
 
   let expanded = $state<Record<string, boolean>>({});
@@ -940,7 +987,10 @@
     focusedId = next >= 0 ? ids[next] : null;
   });
 
+  let cursorFrom: Element | null = null;
+
   function moveFocus(delta: number) {
+    cursorFrom = document.activeElement;
     const next = nextIndex(focusedIndex, delta, visibleTasks.length);
     focusedIndex = next;
     focusedId = next >= 0 ? visibleTasks[next].id : null;
@@ -971,6 +1021,7 @@
       if (e.key === "Escape" && !e.defaultPrevented) closeDialog();
       return;
     }
+    if (showCreateModal || rowMenu) return;
     // Ctrl+Tab toggles List/Board. Handled before every guard below: those exist to
     // protect the list cursor, but this shortcut belongs to the screen and has to
     // work from the board too — which the cursor guards would otherwise block.
@@ -1006,6 +1057,7 @@
 
     const task = focusedIndex >= 0 ? visibleTasks[focusedIndex] : null;
     if (!task) return;
+    if (action !== "delete" && isControl(document.activeElement, cursorFrom)) return;
     e.preventDefault();
     if (action === "open") {
       // Enter renames, matching what one click now does with the mouse. The modal
@@ -1021,53 +1073,40 @@
     }
   }
 
-  async function bulkComplete() {
+  // Tasks that failed stay selected, with the reason in the banner.
+  async function bulk(op: (id: string) => Promise<unknown>) {
     bulkBusy = true;
     try {
-      await Promise.all([...selectedIds].map(id => api.completeTask(id)));
+      const { failed, error } = await runEach(selectedIds, op);
       await taskStore.load();
+      if (error) await taskStore.guarded(() => Promise.reject(error));
       clearSelection();
+      selectedIds = new Set(failed);
+      await readTracking();
     } finally {
       bulkBusy = false;
     }
   }
 
-  async function bulkDelete() {
-    bulkBusy = true;
-    try {
-      await Promise.all([...selectedIds].map(id => api.deleteTask(id)));
-      await taskStore.load();
-      clearSelection();
-    } finally {
-      bulkBusy = false;
-    }
-  }
+  const bulkComplete = () => bulk(async (id) => {
+    const task = taskStore.tasks.find(t => t.id === id);
+    if (task && !(await flushSubs(task, false))) throw taskStore.error;
+    await api.completeTask(id);
+  });
+  const bulkDelete = () => bulk(id => api.deleteTask(id));
 
   async function bulkMoveToProject() {
     if (!bulkProjectId) return;
-    bulkBusy = true;
-    try {
-      const project_id = bulkProjectId === "none" ? "" : bulkProjectId;
-      await Promise.all([...selectedIds].map(id => api.updateTask(id, { project_id })));
-      await taskStore.load();
-      clearSelection();
-      bulkProjectId = "";
-    } finally {
-      bulkBusy = false;
-    }
+    const project_id = bulkProjectId === "none" ? "" : bulkProjectId;
+    await bulk(id => api.updateTask(id, { project_id }));
+    bulkProjectId = "";
   }
 
   async function bulkSetCategory() {
     if (!bulkCategory) return;
-    bulkBusy = true;
-    try {
-      await Promise.all([...selectedIds].map(id => api.updateTask(id, { category: bulkCategory as Category })));
-      await taskStore.load();
-      clearSelection();
-      bulkCategory = "";
-    } finally {
-      bulkBusy = false;
-    }
+    const category = bulkCategory as Category;
+    await bulk(id => api.updateTask(id, { category }));
+    bulkCategory = "";
   }
 
   function listForTask(task: Task): Task[] {
@@ -1106,11 +1145,7 @@
   }
   const doneCount = (t: Task) => t.subtasks.filter((s) => s.done).length;
 
-  async function classifyTask(id: string, title: string) {
-    aiLoadingId = id;
-    aiError = null;
-    await api.aiClassify(id, title);
-  }
+  const classifyTask = (id: string, title: string) => askAi(id, () => api.aiClassify(id, title));
 
   const PRIORITY_LABELS: Record<string, string> = $derived({
     Low: t("Низкий"), Medium: t("Средний"), High: t("Высокий"), Critical: t("Критический"),
@@ -1163,8 +1198,7 @@
         subtasksPreview = { taskId: payload.task_id, items };
         aiLoadingId = null;
       } else if (payload.type === "classify") {
-        const valid = ["Work","Study","Home","Health","Other"];
-        if (valid.includes(payload.result)) {
+        if (categoryStore.categories.some(c => c.id === payload.result)) {
           await taskStore.update(payload.task_id, { category: payload.result as Category });
         }
         aiLoadingId = null;
@@ -1358,11 +1392,11 @@
         {#each subtasksPreview.items as subtask}
           <div class="sub-line">
             <span style="flex:1;">{subtask}</span>
-            <button class="btn-sm" onclick={() => acceptSubtask(task.id, subtask)}>{t("+ Добавить")}</button>
+            <button class="btn-sm" disabled={acceptingSubtasks} onclick={() => acceptSubtasks(task.id, [subtask])}>{t("+ Добавить")}</button>
           </div>
         {/each}
         <div class="sub-preview-actions">
-          <button class="btn-sm" onclick={() => acceptAllSubtasks(task.id, subtasksPreview!.items)}>{t("Принять все")}</button>
+          <button class="btn-sm" disabled={acceptingSubtasks} onclick={() => acceptSubtasks(task.id, subtasksPreview!.items)}>{t("Принять все")}</button>
           <button class="btn-sm btn-ghost" onclick={() => subtasksPreview = null}>{t("Закрыть")}</button>
         </div>
       </div>

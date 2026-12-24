@@ -8678,3 +8678,295 @@ test("вики-ссылка: подсказка после кнопки не о�
   await expect.poll(() => mockDb(page).then((d) => d.notes.map((n: any) => n.content).join("")))
     .toMatch(/\[\[Alpha\]\]!(?!\])/);
 });
+
+// ===== Ревью src/views =====
+
+const base = { tasks: [], notes: [], settings: { onboarding_complete: true } };
+function noteSeed(id: string, title: string, content: string, over: object = {}) {
+  const at = new Date().toISOString();
+  return { id, title, content, tags: [], linked_task_id: null, project_id: null, pinned: false, created_at: at, updated_at: at, ...over };
+}
+async function openApp(page: Page, db: object, section?: string) {
+  await seedDb(page, { ...base, ...db });
+  await withMock(page);
+  await page.goto("/");
+  if (section) await page.locator(".nav").getByRole("button", { name: section, exact: true }).click();
+}
+const noteRow = (page: Page, title: string) => page.locator(".note-item").filter({ has: page.locator(".note-title", { hasText: title }) });
+const noteById = async (page: Page, id: string) => (await mockDb(page)).notes.find((n: any) => n.id === id);
+const invokeMock = (page: Page, cmd: string, args: object) =>
+  page.evaluate(([c, a]) => (window as any).__TAURI_INTERNALS__.invoke(c, a), [cmd, args] as const);
+async function typeInNote(page: Page, text: string) {
+  await page.locator(".cm-content").click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type(text);
+}
+
+test("заметка: пока текст не сохранён, другая не открывается, а уход из раздела его не теряет", async ({ page }) => {
+  await openApp(page, { notes: [noteSeed("a", "Альфа", "один"), noteSeed("b", "Бета", "два")] }, "Заметки");
+  await noteRow(page, "Альфа").click();
+  await typeInNote(page, "!");
+  await failNext(page, "update_note");
+  await noteRow(page, "Бета").click();
+  await expect(page.locator(".banner")).toContainText("database is locked");
+  await expect(page.locator(".title-input")).toHaveValue("Альфа");
+  await failNext(page, "update_note");
+  await page.locator(".nav").getByRole("button", { name: "Задачи", exact: true }).click();
+  await expect(page.locator(".banner")).toContainText("database is locked");
+  await page.locator(".nav").getByRole("button", { name: "Заметки", exact: true }).click();
+  await noteRow(page, "Альфа").click();
+  await expect(page.locator(".cm-content")).toHaveText("один!");
+  await expect.poll(async () => (await noteById(page, "a")).content).toBe("один!");
+  expect((await noteById(page, "b")).content).toBe("два");
+});
+
+test("заметка: ссылки догоняют новое название, даже если приложение закрыли сразу", async ({ page }) => {
+  // База не через seedDb: та записывается заново при каждой перезагрузке.
+  await withMock(page);
+  await page.goto("/");
+  await page.evaluate((db) => localStorage.setItem("__mock_db", db),
+    JSON.stringify({ ...base, notes: [noteSeed("a", "Альфа", ""), noteSeed("b", "Бета", "см. [[Альфа]]")] }));
+  await page.reload();
+  await page.locator(".nav").getByRole("button", { name: "Заметки", exact: true }).click();
+  await noteRow(page, "Альфа").click();
+  await page.locator(".title-input").fill("Гамма");
+  await expect.poll(async () => (await noteById(page, "a")).title).toBe("Гамма");
+  expect((await noteById(page, "b")).content).toBe("см. [[Альфа]]");
+  await page.reload();
+  await expect.poll(async () => (await noteById(page, "b")).content).toBe("см. [[Гамма]]");
+});
+
+test("заметка: правка из быстрого окна видна в редакторе и не затирается", async ({ page }) => {
+  await openApp(page, { notes: [noteSeed("a", "Альфа", "один")] }, "Заметки");
+  await noteRow(page, "Альфа").click();
+  await typeInNote(page, "!");
+  await expect.poll(async () => (await noteById(page, "a")).content).toBe("один!");
+  await invokeMock(page, "update_note", { id: "a", patch: { content: "из окна" } });
+  await page.evaluate(() => (window as any).__mockEmit("note-updated", null));
+  await expect(page.locator(".cm-content")).toHaveText("из окна");
+  await page.locator(".title-input").fill("Альфа 2");
+  await expect.poll(async () => (await noteById(page, "a")).title).toBe("Альфа 2");
+  expect((await noteById(page, "a")).content).toBe("из окна");
+});
+
+test("заметка: первая правка сохраняется, когда у соседней такой же текст", async ({ page }) => {
+  await openApp(page, { notes: [noteSeed("a", "Альфа", "одно"), noteSeed("b", "Бета", "одно")] }, "Заметки");
+  await noteRow(page, "Альфа").click();
+  await expect(page.locator(".title-input")).toHaveValue("Альфа");
+  await noteRow(page, "Бета").click();
+  await expect(page.locator(".title-input")).toHaveValue("Бета");
+  await typeInNote(page, "!");
+  await expect.poll(async () => (await noteById(page, "b")).content).toBe("одно!");
+});
+
+test("заметка: новый тег не возвращает прежний проект", async ({ page }) => {
+  await openApp(page, { notes: [noteSeed("a", "Альфа", "один")] }, "Заметки");
+  await noteRow(page, "Альфа").click();
+  await expect(page.locator(".title-input")).toHaveValue("Альфа");
+  await invokeMock(page, "update_note", { id: "a", patch: { project_id: "p1" } });
+  const tag = page.getByPlaceholder(/тег/i).first();
+  await tag.fill("дом");
+  await tag.press("Enter");
+  await expect.poll(async () => (await noteById(page, "a")).tags).toEqual(["дом"]);
+  expect((await noteById(page, "a")).project_id).toBe("p1");
+});
+
+test("резюме: без доступа к буферу окно остаётся, а клавиши не трогают список за ним", async ({ page }) => {
+  await openApp(page, { notes: [noteSeed("a", "Альфа", "один")], settings: { onboarding_complete: true, ai_provider: "local" } }, "Заметки");
+  await noteRow(page, "Альфа").click();
+  await page.getByRole("button", { name: "Действия с заметкой" }).click();
+  await page.getByRole("menuitem", { name: "ИИ: резюме заметки" }).click();
+  const dialog = page.locator(".summary-dialog");
+  await failNext(page, "plugin:clipboard-manager|write_text");
+  await dialog.getByRole("button", { name: "Скопировать и закрыть" }).click();
+  await expect(dialog.locator(".alert")).toContainText("Не удалось скопировать");
+  await expect(dialog.locator(".summary-text")).toBeVisible();
+  await page.keyboard.press("j");
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  expect((await noteById(page, "a")).deleted_at).toBeFalsy();
+});
+
+test("извлечённые задачи одной заметки не появляются под другой", async ({ page }) => {
+  await openApp(page, { notes: [noteSeed("a", "Альфа", "один"), noteSeed("b", "Бета", "два")], settings: { onboarding_complete: true, ai_provider: "local" } }, "Заметки");
+  await noteRow(page, "Альфа").click();
+  await page.evaluate(() => { (window as any).__mockDelay = { cmd: "ai_extract_tasks", ms: 400 }; });
+  await page.getByRole("button", { name: "Действия с заметкой" }).click();
+  await page.getByRole("menuitem", { name: "ИИ: извлечь задачи из заметки" }).click();
+  await noteRow(page, "Бета").click();
+  await expect(page.locator(".title-input")).toHaveValue("Бета");
+  await page.waitForTimeout(700);
+  await expect(page.locator(".extracted")).toHaveCount(0);
+});
+
+test("Сегодня: выполненный повтор засчитан и не уменьшает общее число", async ({ page }) => {
+  const deadline = new Date(new Date().setHours(23, 59, 0, 0)).toISOString();
+  await openApp(page, { tasks: [taskSeed({ recurrence: "Daily", deadline }), taskSeed({ id: "t2", title: "Письмо", deadline })] }, "Сегодня");
+  const progress = page.locator(".day-progress strong");
+  await expect(progress).toHaveText("0 из 2");
+  await invokeMock(page, "complete_task", { id: "t1" });
+  await page.evaluate(() => (window as any).__mockEmit("task-updated", null));
+  await expect(progress).toHaveText("1 из 2");
+});
+
+test("Дашборд: время за неделю видно и без процента", async ({ page }) => {
+  await openApp(page, { activeIdle: { today_active: 3600, today_idle: 0, week_active: 7200, week_idle: 0 } }, "Дашборд");
+  await expect(page.locator(".panel-head .note", { hasText: /^\s*2 ч.* за неделю\s*$/ })).toBeVisible();
+});
+
+test("список: повтор, закрытый сразу после последней галочки, выполняется один раз", async ({ page }) => {
+  const deadline = new Date(Date.now() + 3600_000).toISOString();
+  await openApp(page, { tasks: [taskSeed({ recurrence: "Daily", deadline }, [["раз", true], ["два", false]])] });
+  await page.locator(".task-sub-panel .cm-sub-checkbox").nth(1).click();
+  await page.locator(".task-check").click();
+  await expect.poll(async () => ((await mockDb(page)).taskRuns ?? []).length).toBe(1);
+  await page.waitForTimeout(800);
+  const db = await mockDb(page);
+  expect(db.taskRuns).toHaveLength(1);
+  expect(new Date(db.tasks[0].deadline).getTime() - new Date(deadline).getTime()).toBe(864e5);
+});
+
+test("список: при открытой карточке клавиши не действуют на строки, а кнопка получает свой Enter", async ({ page }) => {
+  await openApp(page, { tasks: [taskSeed()] });
+  await expect(taskByTitle(page, "Отчёт")).toBeVisible();
+  await page.keyboard.press("j");
+  await page.getByRole("button", { name: "+ Новая" }).focus();
+  await page.keyboard.press("Enter");
+  const modal = page.locator(".modal");
+  await expect(modal).toBeVisible();
+  await expect(page.locator(".task-title-edit")).toHaveCount(0);
+  await modal.getByRole("button", { name: "Отмена" }).focus();
+  await page.keyboard.press("Delete");
+  await page.waitForTimeout(100);
+  expect((await mockDb(page)).tasks[0].deleted_at).toBeFalsy();
+});
+
+test("массовое выполнение: отказ виден, остальные задачи выполнены", async ({ page }) => {
+  await openApp(page, {
+    tasks: [taskSeed(), taskSeed({ id: "t2", title: "Письмо" }), taskSeed({ id: "t3", title: "Ждущая" }), taskSeed({ id: "t4", title: "Преграда" })],
+    taskDeps: [{ task_id: "t3", blocker_id: "t4" }],
+  });
+  await expect(taskByTitle(page, "Отчёт")).toBeVisible();
+  for (const title of ["Отчёт", "Письмо"]) await taskByTitle(page, title).locator(".task-main").click({ modifiers: ["Control"] });
+  // Мок отказывает один раз, поэтому отказ делаем постоянным.
+  await page.evaluate(() => {
+    const w = window as any;
+    const invoke = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = (cmd: string, args: any) =>
+      cmd === "complete_task" && args.id === "t1" ? Promise.reject("database is locked") : invoke(cmd, args);
+  });
+  await page.locator(".bulk-bar").getByRole("button", { name: "Выполнить" }).click();
+  await expect(page.locator(".banner")).toContainText("database is locked");
+  await expect(taskByTitle(page, "Письмо")).toHaveCount(0);
+  await expect(page.locator(".bulk-count")).toHaveText("1 выбрано");
+});
+
+test("задача из поиска открывается, даже если список ещё не загружен", async ({ page }) => {
+  await openApp(page, { tasks: [taskSeed()] }, "Настройки");
+  await page.evaluate(() => { (window as any).__mockDelay = { cmd: "get_tasks", ms: 400 }; });
+  await invokeMock(page, "create_task", { task: { title: "Свежая", description: null, status: "Todo", priority: "Medium", category: "Work", deadline: null, tags: [], recurrence: "None" } });
+  await page.keyboard.press("Control+k");
+  await page.locator(".search-input").fill("Свежая");
+  await expect(page.locator(".result")).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".modal").getByPlaceholder("Название задачи")).toHaveValue("Свежая");
+});
+
+test("ИИ: своя категория принимается, подзадача из предложенных не добавляется дважды", async ({ page }) => {
+  await openApp(page, { tasks: [taskSeed()] });
+  await expect(taskByTitle(page, "Отчёт")).toBeVisible();
+  await invokeMock(page, "create_category", { name: "Сад", color: "#00aa00" });
+  const custom = (await invokeMock(page, "get_categories", {}) as any[]).find((c) => c.name === "Сад").id;
+  await page.locator(".nav").getByRole("button", { name: "Заметки", exact: true }).click();
+  await page.locator(".nav").getByRole("button", { name: "Задачи", exact: true }).click();
+  await expect(taskByTitle(page, "Отчёт")).toBeVisible();
+  await page.waitForTimeout(100);
+  const answer = (type: string, result: string) => page.evaluate(([t, r]) =>
+    (window as any).__mockEmit("ai-result", { task_id: "t1", type: t, result: r, error: null }), [type, result]);
+  await answer("classify", custom);
+  await expect.poll(async () => (await mockDb(page)).tasks[0].category).toBe(custom);
+  await answer("subtasks", "раз|||два");
+  await page.locator(".sub-preview .sub-line", { hasText: "раз" }).getByRole("button").click();
+  await expect(page.locator(".sub-preview .sub-line")).toHaveCount(1);
+  await page.locator(".sub-preview").getByRole("button", { name: "Принять все" }).click();
+  await expect(page.locator(".sub-preview")).toHaveCount(0);
+  expect((await mockDb(page)).tasks[0].subtasks.map((s: any) => s.title)).toEqual(["раз", "два"]);
+});
+
+test("доска: отказ виден, а выполненная карточка возвращается в работу", async ({ page }) => {
+  await openApp(page, { tasks: [taskSeed()] });
+  await expect(taskByTitle(page, "Отчёт")).toBeVisible();
+  await page.keyboard.press("Control+Tab");
+  const card = page.locator("[draggable=true]", { hasText: "Отчёт" });
+  const column = (name: string) => page.locator(".column", { hasText: name }).first();
+  await failNext(page, "complete_task");
+  await card.dragTo(column("Готово"));
+  await expect(page.locator(".banner")).toContainText("database is locked");
+  await card.dragTo(column("Готово"));
+  await expect.poll(async () => (await mockDb(page)).tasks[0].hidden).toBe(true);
+  await card.dragTo(column("Todo"));
+  await expect.poll(async () => (await mockDb(page)).tasks[0].hidden).toBe(false);
+  await page.keyboard.press("Control+Tab");
+  await expect(taskByTitle(page, "Отчёт")).toBeVisible();
+});
+
+test("поиск в задачах: правка видна прямо в результатах", async ({ page }) => {
+  await openApp(page, { tasks: [taskSeed()] });
+  await page.getByPlaceholder("Поиск задач…").fill("Отчёт");
+  await expect(page.getByText("Результаты поиска")).toBeVisible();
+  await taskByTitle(page, "Отчёт").locator(".task-check").click();
+  await expect(taskByTitle(page, "Отчёт")).toHaveCount(0);
+});
+
+test("Настройки: отказ смены режима виден и возвращает прежний", async ({ page }) => {
+  await openApp(page, { settings: { onboarding_complete: true, work_mode: "Light" } }, "Настройки");
+  await failNext(page, "set_work_mode");
+  await page.getByRole("button", { name: "Режим работы" }).click();
+  await page.getByRole("option", { name: "Focus" }).click();
+  await expect(page.locator(".alert")).toContainText("database is locked");
+  await expect(page.getByRole("button", { name: "Режим работы" })).toContainText("Light");
+  await page.waitForTimeout(1000);
+  await expect(page.locator(".alert")).toContainText("database is locked");
+});
+
+test("Настройки: правка правила сохраняется, пустое число не мешает остальным", async ({ page }) => {
+  await openApp(page, {
+    windowTracking: "hyprland",
+    settings: { onboarding_complete: true, idle_threshold_secs: 300, app_category_rules: JSON.stringify([{ pattern: "code", category: "Work" }]) },
+  }, "Настройки");
+  await page.getByRole("tab", { name: "Категории", exact: true }).click();
+  const idle = page.locator(".row", { hasText: "Порог простоя" }).locator("input");
+  await expect(idle).toHaveValue("300");
+  await idle.fill("");
+  await page.locator(".rule-row input.mono").first().fill("code-oss");
+  await expect(idle).toHaveValue("300");
+  await expect.poll(async () => (await mockDb(page)).settings.app_category_rules).toContain("code-oss");
+  await idle.fill("");
+  await page.waitForTimeout(1000);
+  expect((await mockDb(page)).settings.idle_threshold_secs).toBe(300);
+});
+
+test("Настройки: уход во время записи хоткея не выключает хоткеи", async ({ page }) => {
+  await openApp(page, {}, "Настройки");
+  await page.getByRole("tab", { name: "Хоткеи", exact: true }).click();
+  await page.locator(".keybind-combo").last().click();
+  await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLInputElement).value)).toMatch(/^Нажмите комбинацию/);
+  await page.locator(".nav").getByRole("button", { name: "Задачи", exact: true }).click();
+  await page.keyboard.press("Control+k");
+  await expect(page.locator(".search-input")).toBeVisible();
+});
+
+test("Настройки: тема из палитры не откатывается, ключ в keyring не помечен как лежащий в базе", async ({ page }) => {
+  await openApp(page, { settings: { onboarding_complete: true, theme_mode: "light", ai_provider: "openai" } }, "Настройки");
+  await page.evaluate(() => { (window as any).__keyring = true; });
+  await page.keyboard.press("Control+k");
+  await page.locator(".search-input").fill("Сменить тему");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await mockDb(page)).settings.theme_mode).toBe("dark");
+  await page.getByRole("tab", { name: "ИИ", exact: true }).click();
+  await page.getByPlaceholder("sk-...").fill("sk-1");
+  await expect.poll(async () => (await mockDb(page)).settings.openai_key).toBe("sk-1");
+  await expect(page.getByText("Лежит в системном хранилище ключей")).toBeVisible();
+  expect((await mockDb(page)).settings.theme_mode).toBe("dark");
+});

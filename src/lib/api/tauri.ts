@@ -122,7 +122,8 @@ export const api = {
   applyGlobalHotkeys: () => invoke<string[]>("apply_global_hotkeys"),
   setWorkMode: (mode: AppSettings["work_mode"]) => invoke<void>("set_work_mode", { mode }),
   // work_mode and quiet_until are not saved here: the tray changes them as well.
-  saveSettings: (settings: AppSettings) => invoke<void>("save_settings", { settings }),
+  saveSettings: (settings: AppSettings) => 
+    invoke<Pick<AppSettings, "openai_in_keyring" | "anthropic_in_keyring">>("save_settings", { settings }),
   isWayland: () => invoke<boolean>("is_wayland"),
   getTrackingMode: () => invoke<"extended" | "basic">("get_tracking_mode"),
   // Which system idle source answered (null in basic mode). Named rather than

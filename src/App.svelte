@@ -134,9 +134,17 @@
     if (!loadedSettings) return;
     const order: AppSettings["theme_mode"][] = ["light", "dark", "system"];
     const next = order[(order.indexOf(loadedSettings.theme_mode) + 1) % order.length];
-    loadedSettings.theme_mode = next;
-    applyTheme(next, loadedSettings);
-    await api.saveSettings(loadedSettings);
+    const before = loadedSettings.theme_mode;
+    const show = (mode: AppSettings["theme_mode"]) => {
+      if (!loadedSettings) return;
+      loadedSettings.theme_mode = mode;
+      applyTheme(mode, loadedSettings);
+      // Settings may be open with a copy of its own.
+      window.dispatchEvent(new CustomEvent("theme-mode", { detail: mode }));
+    };
+    show(next);
+    const settings = $state.snapshot(loadedSettings);
+    if (!(await taskStore.guarded(async () => { await api.saveSettings(settings); }))) show(before);
   }
 
   let lastActivityPing = 0;

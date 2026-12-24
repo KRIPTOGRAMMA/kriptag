@@ -40,6 +40,17 @@ export function isTypingTarget(el: Element | null): boolean {
 }
 
 /**
+ * Whether Enter and Space belong to the focused control rather than to the list cursor.
+ *
+ * `cursorFrom` is what had the focus when the cursor last moved. A click leaves the focus
+ * on the button, and moving the cursor after that says the list is meant.
+ */
+export function isControl(el: Element | null, cursorFrom: Element | null): boolean {
+  if (!el || el === cursorFrom) return false;
+  return el.closest("button, a[href], summary, [role='button'], [role='slider']") !== null;
+}
+
+/**
  * Maps a keyboard event to a list action, or null when the list should ignore it.
  *
  * Modifiers are rejected outright: Ctrl+J is the global "quick slot" hotkey and a

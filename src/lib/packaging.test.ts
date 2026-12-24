@@ -37,6 +37,19 @@ function tauriConf(): Record<string, unknown> {
   return JSON.parse(FILES["/src-tauri/tauri.conf.json"]);
 }
 
+const CAPABILITIES = import.meta.glob("/src-tauri/capabilities/default.json", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+}) as Record<string, string>;
+
+// Without the permission the call is refused in the real window only: the browser tests
+// have no capability system.
+it("окну разрешено писать в буфер обмена", () => {
+  const { permissions } = JSON.parse(Object.values(CAPABILITIES)[0]);
+  expect(permissions).toContain("clipboard-manager:allow-write-text");
+});
+
 describe("метаданные пакета", () => {
   it("страж читает манифесты", () => {
     // A moved or renamed file would otherwise leave this file checking nothing.

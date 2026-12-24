@@ -34,3 +34,28 @@ export async function runGuarded<T>(op: () => Promise<T>): Promise<GuardResult<T
     return { ok: false, error: describeError(e) };
   }
 }
+
+// The same operation over several rows. One refusal must not hide what happened to the
+// others: every row is tried, and the ones that failed are returned.
+//
+// Failed rows are tried again while that still helps: selected together, a blocked task
+// may simply have come before the one blocking it.
+export async function runEach(
+  ids: Iterable<string>,
+  op: (id: string) => Promise<unknown>,
+): Promise<{ failed: string[]; error: string | null }> {
+  let left = [...ids];
+  for (;;) {
+    const failed: string[] = [];
+    let error: string | null = null;
+    for (const id of left) {
+      const r = await runGuarded(() => op(id));
+      if (!r.ok) {
+        failed.push(id);
+        error ??= r.error;
+      }
+    }
+    if (failed.length === 0 || failed.length === left.length) return { failed, error };
+    left = failed;
+  }
+}

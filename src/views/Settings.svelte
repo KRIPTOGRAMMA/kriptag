@@ -607,10 +607,53 @@
   // The model's answer arrives as an event, like every other AI command here.
   let ruleUnlisten: UnlistenFn | null = null;
   let modeUnlisten: UnlistenFn | null = null;
-  onDestroy(() => { ruleUnlisten?.(); modeUnlisten?.(); });
+  // The palette switches the theme while this page is open; autosave would put the old one
+  // back.
+  const onThemeMode = (e: Event) => {
+    settings.theme_mode = (e as CustomEvent<AppSettings["theme_mode"]>).detail;
+    syncIsDark();
+  };
+  onDestroy(() => {
+    ruleUnlisten?.();
+    modeUnlisten?.();
+    window.removeEventListener("theme-mode", onThemeMode);
+    // Left while a combination was being recorded, the hotkeys would stay off.
+    setRecordingFlag(false);
+  });
+
+  // An emptied number field holds null, and one such field used to fail every save. The
+  // last good value is stored in its place, and returns to the field when it is left.
+  let goodNumbers: Record<string, number> = {};
+  const isGood = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 0;
+
+  function readNumbers(from: AppSettings) {
+    goodNumbers = Object.fromEntries(Object.entries(from).filter(([, v]) => isGood(v)));
+  }
+
+  function restoreNumbers(target: AppSettings) {
+    const fields = target as unknown as Record<string, unknown>;
+    for (const [key, value] of Object.entries(goodNumbers)) {
+      if (!isGood(fields[key])) fields[key] = value;
+    }
+  }
+
+  let modeError: string | null = $state(null);
+
+  async function changeMode(mode: AppSettings["work_mode"]) {
+    const before = settings.work_mode;
+    modeError = null;
+    settings.work_mode = mode;
+    try {
+      await api.setWorkMode(mode);
+    } catch (e) {
+      if (settings.work_mode === mode) settings.work_mode = before;
+      modeError = String(e);
+    }
+  }
 
   onMount(async () => {
     syncIsDark();
+    window.addEventListener("theme-mode", onThemeMode);
     // The mode can also be switched from the tray while this page is open.
     modeUnlisten = await listen<AppSettings["work_mode"]>("work-mode", (e) => { settings.work_mode = e.payload; });
     ruleUnlisten = await listen<{ rules: AppCategoryRule[] | null; error: string | null }>(
@@ -633,6 +676,7 @@
     );
     try {
       settings = await api.getSettings();
+      readNumbers(settings);
       // An empty setting means the language was never chosen explicitly. The select
       // shows the language actually in effect (determined by i18n.init from the
       // locale), otherwise the field would look empty while the translation works.
@@ -672,7 +716,7 @@
   // every backup into a settings save.
   $effect(() => {
     JSON.stringify(settings);
-    appRules;
+    JSON.stringify(appRules); // rules are edited in place
     appLimits;
     keybinds;
     globalBinds;
@@ -706,6 +750,21 @@
     recordingActionId = actionId;
     keybindConflict = null;
     setRecordingFlag(true);
+  }
+
+  // The field was left without pressing anything.
+  function stopRecording(actionId: string) {
+    if (recordingActionId !== actionId) return;
+    recordingActionId = null;
+    keybindConflict = null;
+    setRecordingFlag(false);
+  }
+
+  function stopRecordingGlobal(actionId: string) {
+    if (recordingGlobalId !== actionId) return;
+    recordingGlobalId = null;
+    globalError = null;
+    setRecordingFlag(false);
   }
 
   function onKeybindCapture(e: KeyboardEvent) {
@@ -848,7 +907,13 @@
       );
       settings.keybinds = JSON.stringify(keybinds);
       settings.global_keybinds = JSON.stringify(globalBinds);
-      await api.saveSettings(settings);
+      const payload = $state.snapshot(settings);
+      restoreNumbers(payload);
+      const keys = await api.saveSettings(payload);
+      readNumbers(payload);
+      Object.assign(payload, keys);
+      settings.openai_in_keyring = keys.openai_in_keyring;
+      settings.anthropic_in_keyring = keys.anthropic_in_keyring;
       // A key typed in is known now: clearing it later does mean deleting it.
       if (settings.openai_key) settings.openai_key_unread = false;
       if (settings.anthropic_key) settings.anthropic_key_unread = false;
@@ -864,7 +929,7 @@
       // App.svelte keeps its own copy of the hotkeys for the keydown handler —
       // without this event a rebinding would only take effect after a reload.
       window.dispatchEvent(new CustomEvent("keybinds-saved", { detail: settings.keybinds }));
-      window.dispatchEvent(new CustomEvent("settings-saved", { detail: $state.snapshot(settings) }));
+      window.dispatchEvent(new CustomEvent("settings-saved", { detail: payload }));
       saved = true;
       setTimeout(() => saved = false, 2000);
     } catch (e) {
@@ -1055,6 +1120,8 @@
     }
   }
 </script>
+
+<svelte:window onfocusout={() => restoreNumbers(settings)} />
 
 <!-- One line of the form: what it is on the left, its control on the right. -->
 {#snippet text(title: string, hint: string = "")}
@@ -1416,14 +1483,13 @@
         <Select
           value={settings.work_mode}
           ariaLabel={t("Режим работы")}
-          onChange={(v) => {
-            settings.work_mode = v as AppSettings["work_mode"];
-            api.setWorkMode(settings.work_mode).catch((e) => { error = String(e); });
-          }}
+          onChange={(v) => void changeMode(v as AppSettings["work_mode"])}
           options={["Light", "Focus", "Study"].map(m => ({ value: m, label: m }))}
         />
       </span>
     </label>
+
+    {#if modeError}<div class="alert">{tErr(modeError)}</div>{/if}
 
     {#if settings.work_mode === "Study"}
       <label class="row">
@@ -1796,7 +1862,8 @@
             readonly
             value={t("Нажмите комбинацию… (Esc — отмена)")}
             onkeydown={onGlobalCapture}
-            autofocus
+            onblur={() => stopRecordingGlobal(action.id)}
+            {@attach (el) => el.focus()}
           />
         {:else}
           <button type="button" class="keybind-combo" onclick={() => startRecordingGlobal(action.id)}>
@@ -1859,7 +1926,8 @@
             readonly
             value={t("Нажмите комбинацию… (Esc — отмена)")}
             onkeydown={onKeybindCapture}
-            autofocus
+            onblur={() => stopRecording(action.id)}
+            {@attach (el) => el.focus()}
           />
         {:else}
           <button type="button" class="keybind-combo" onclick={() => startRecording(action.id)}>

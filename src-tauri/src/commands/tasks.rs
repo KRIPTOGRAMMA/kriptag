@@ -302,6 +302,12 @@ pub async fn update_task_impl(pool: &SqlitePool, id: String, patch: UpdateTask) 
             ensure_not_blocked(pool, &id).await?;
             complete = true;
         } else {
+            // Out of "Done" the task is open again. Left hidden, it would be in no list and
+            // still count as finished. The archive keeps a finished task finished.
+            if task.hidden && status != "Done" && status != "Archived" {
+                task.hidden = false;
+                task.completed_at = None;
+            }
             task.status = status;
         }
     }
@@ -355,7 +361,7 @@ pub async fn update_task_impl(pool: &SqlitePool, id: String, patch: UpdateTask) 
     sqlx::query(
         "UPDATE tasks SET title=?, description=?, status=?, priority=?,
          category=?, deadline=?, tags=?, recurrence=?, updated_at=?, project_id=?,
-         scheduled_at=?, scheduled_mins=?,
+         scheduled_at=?, scheduled_mins=?, hidden=?, completed_at=?,
          notified_24h = CASE WHEN ? THEN 0 ELSE notified_24h END,
          notified_1h = CASE WHEN ? THEN 0 ELSE notified_1h END,
          notified_deadline = CASE WHEN ? THEN 0 ELSE notified_deadline END,
@@ -374,6 +380,8 @@ pub async fn update_task_impl(pool: &SqlitePool, id: String, patch: UpdateTask) 
     .bind(&task.project_id)
     .bind(task.scheduled_at.map(|d| d.to_rfc3339()))
     .bind(task.scheduled_mins)
+    .bind(task.hidden)
+    .bind(task.completed_at.map(|d| d.to_rfc3339()))
     .bind(deadline_changed)
     .bind(deadline_changed)
     .bind(deadline_changed)
@@ -1532,6 +1540,36 @@ mod tests {
         let long_ago = (Utc::now() - chrono::Duration::hours(25)).to_rfc3339();
         set_setting(&pool, "last_history_cleanup", &long_ago).await.unwrap();
         assert!(history_cleanup_due(&pool).await, "прошло больше 24ч — пора снова");
+    }
+
+    #[tokio::test]
+    async fn a_task_moved_out_of_done_is_open_again() {
+        let pool = test_pool().await;
+        for tracked in [false, true] {
+            let id = create_task_impl(&pool, new_task("отчёт")).await.unwrap().id;
+            complete_task_impl(&pool, id.clone()).await.unwrap();
+            if tracked {
+                crate::commands::tracking::start_task_tracking_impl(&pool, &id).await.unwrap();
+            } else {
+                let patch: UpdateTask = serde_json::from_str(r#"{"status":"Todo"}"#).unwrap();
+                update_task_impl(&pool, id.clone(), patch).await.unwrap();
+            }
+            let task = get_tasks_impl(&pool).await.unwrap().into_iter().find(|t| t.id == id).unwrap();
+            assert!(!task.hidden, "задача осталась скрытой, tracked={tracked}");
+            assert!(task.completed_at.is_none(), "задача осталась выполненной, tracked={tracked}");
+        }
+    }
+
+    #[tokio::test]
+    async fn editing_or_archiving_a_finished_task_keeps_it_finished() {
+        let pool = test_pool().await;
+        let id = create_task_impl(&pool, new_task("отчёт")).await.unwrap().id;
+        complete_task_impl(&pool, id.clone()).await.unwrap();
+        for patch in [r#"{"title":"отчёт 2"}"#, r#"{"status":"Archived"}"#] {
+            update_task_impl(&pool, id.clone(), serde_json::from_str(patch).unwrap()).await.unwrap();
+            let task = get_tasks_impl(&pool).await.unwrap().into_iter().find(|t| t.id == id).unwrap();
+            assert!(task.hidden && task.completed_at.is_some(), "{patch} снял выполнение");
+        }
     }
 
     // v0.9.71: the point of the migration. A DB failure used to arrive as bare

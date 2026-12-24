@@ -767,6 +767,8 @@ export const EN: Record<string, string> = {
   "Выполнено сегодня": "Done today",
   "Активное время, {pct}%": "Active time, {pct}%",
   "Активность по дням": "Activity by day",
+  "{dur} за неделю": "{dur} this week",
+  "Не удалось скопировать. Выделите текст и скопируйте его сами.": "Could not copy. Select the text and copy it yourself.",
   "{dur} за неделю, {pct}% активного времени": "{dur} this week, {pct}% active",
   "За месяц": "This month",
   "Время": "Time",

@@ -71,10 +71,10 @@ export const taskStore = {
     return ok;
   },
 
-  async complete(id: string) {
-    if (await guard(async () => { await api.completeTask(id); return true; }, false)) {
-      await taskStore.load();
-    }
+  async complete(id: string): Promise<boolean> {
+    const ok = await guard(async () => { await api.completeTask(id); return true; }, false);
+    if (ok) await taskStore.load();
+    return ok;
   },
 
   // Dependencies. Both operations change a task's blocked_by, so the list is

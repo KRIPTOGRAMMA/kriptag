@@ -15,10 +15,12 @@
   import Select from "../lib/components/Select.svelte";
   import AskNotes from "../lib/components/AskNotes.svelte";
   import ContextMenu, { type MenuItem } from "../lib/components/ContextMenu.svelte";
-  import type { Note, NoteRevision } from "../lib/types";
+  import type { Note, NoteRevision, UpdateNotePayload } from "../lib/types";
+  import { describeError, runEach } from "../lib/guard";
+  import { backdropClose } from "../lib/backdrop";
   import { localDateKey, toLocalInput, localeTag } from "../lib/datetime";
   import { stampLabel } from "../lib/taskDates";
-  import { isTypingTarget, actionForKey, nextIndex, reconcileIndex } from "../lib/listnav";
+  import { isControl, isTypingTarget, actionForKey, nextIndex, reconcileIndex } from "../lib/listnav";
   import { loadUiState, saveUiState, restoreOneOf } from "../lib/uistate";
   type EditorExports = { focus: () => void; formatBold: () => void; formatItalic: () => void; formatCode: () => void; formatHeading: () => void; formatChecklist: () => void; formatWikiLink: () => void; formatQuote: () => void; formatOrderedList: () => void; formatLink: () => void; insertTable: () => void; replaceRange: (from: number, to: number, text: string, expected: string) => boolean; insertAtCursor: (text: string) => void };
   let editorRef: EditorExports | undefined = $state();
@@ -101,7 +103,7 @@
   // editor is not on screen, and selecting alone would look like nothing happened.
   async function openNote(note: Note) {
     listSubView = "notes";
-    await selectNote(note);
+    if (!(await selectNote(note))) return;
     tileNoteOpen = noteViewMode === "tiles";
   }
 
@@ -191,13 +193,23 @@
     lastSelectedNoteId = null;
   }
 
+  // Notes that failed stay selected, with the reason in the banner. Returns the others.
+  async function bulkNotes(op: (id: string) => Promise<unknown>): Promise<string[]> {
+    const ids = [...selectedNoteIds];
+    const { failed, error } = await runEach(ids, op);
+    await noteStore.load();
+    if (error) await noteStore.guarded(() => Promise.reject(error));
+    clearNoteSelection();
+    selectedNoteIds = new Set(failed);
+    return ids.filter(id => !failed.includes(id));
+  }
+
   async function bulkDeleteNotes() {
     bulkNotesBusy = true;
     try {
-      await Promise.all([...selectedNoteIds].map(id => api.deleteNote(id)));
-      if (selectedId && selectedNoteIds.has(selectedId)) selectedId = null;
-      await noteStore.load();
-      clearNoteSelection();
+      const open = selectedId;
+      const deleted = await bulkNotes(id => api.deleteNote(id));
+      if (open && selectedId === open && deleted.includes(open)) selectedId = null;
     } finally {
       bulkNotesBusy = false;
     }
@@ -208,9 +220,7 @@
     bulkNotesBusy = true;
     try {
       const project_id = bulkNotesProjectId === "none" ? null : bulkNotesProjectId;
-      await Promise.all([...selectedNoteIds].map(id => api.updateNote(id, { project_id })));
-      await noteStore.load();
-      clearNoteSelection();
+      await bulkNotes(id => api.updateNote(id, { project_id }));
       bulkNotesProjectId = "";
     } finally {
       bulkNotesBusy = false;
@@ -232,30 +242,97 @@
     return noteStore.notes.find(n => n.title.trim().toLowerCase() === key) ?? null;
   }
 
-  async function persistNote(id: string, title: string, content: string) {
-    await noteStore.update(id, { title, content });
+  // What the open note held when it was last read or written. The editor differs from it
+  // exactly when there is something to save.
+  let stored = { title: "", content: "" };
+  const dirty = () => editTitle !== stored.title || editContent !== stored.content;
+
+  // Only the changed field is sent: the quick window writes to the same note.
+  async function writeNote(): Promise<boolean> {
+    const id = selectedId;
+    let ok = true;
+    if (id && dirty()) {
+      const patch: UpdateNotePayload = {};
+      if (editTitle !== stored.title) patch.title = editTitle;
+      if (editContent !== stored.content) patch.content = editContent;
+      ok = await noteStore.update(id, patch);
+      if (ok && selectedId === id) {
+        if (patch.title !== undefined) {
+          stored.title = patch.title;
+          rememberRename(id, patch.title);
+        }
+        if (patch.content !== undefined) stored.content = patch.content;
+        // Typed, or typed back, while the write was on its way.
+        if (dirty() && !saveTimeout) scheduleSave();
+      }
+    }
+    if (!saveTimeout) saving = false;
+    return ok;
+  }
+
+  // Writes what is typed right now, after any write already on its way. False means the
+  // text is still only on the screen, and the note must not be left.
+  let saveRun: Promise<boolean> = Promise.resolve(true);
+  function flushPendingSave(): Promise<boolean> {
+    if (saveTimeout) clearTimeout(saveTimeout);
+    saveTimeout = null;
+    saveRun = saveRun.then(writeNote);
+    return saveRun;
   }
 
   // The title that links in the other notes point to. They follow only when the title
   // is finished (the field is left, another note or section is opened): autosave would
   // rename them to every half-typed word, and a half-typed title may be another note's.
   let linkedTitle = "";
-  let titleRun: Promise<void> = Promise.resolve();
+  let titleRun: Promise<boolean> = Promise.resolve(true);
+
+  // The application may be closed before the field is left. The old title is therefore
+  // kept outside memory, and the links are finished on the next visit.
+  function pendingRenames(): Record<string, string> {
+    const saved: unknown = loadUiState().pendingRenames;
+    if (typeof saved !== "object" || saved === null) return {};
+    return Object.fromEntries(Object.entries(saved).filter(([, title]) => typeof title === "string"));
+  }
+
+  function rememberRename(id: string, title: string) {
+    const { [id]: _drop, ...rest } = pendingRenames();
+    const same = title.trim().toLowerCase() === linkedTitle.trim().toLowerCase();
+    saveUiState({ pendingRenames: same || !linkedTitle.trim() ? rest : { ...rest, [id]: linkedTitle } });
+  }
+
+  async function finishPendingRenames() {
+    for (const [id, from] of Object.entries(pendingRenames())) {
+      const note = noteStore.notes.find(n => n.id === id);
+      // Another note took the old title since then: the links are its own now.
+      if (note?.title.trim() && !findByTitle(from)) {
+        await noteStore.guarded(() => renameLinks(id, from, note.title.trim()));
+      } else {
+        const { [id]: _drop, ...rest } = pendingRenames();
+        saveUiState({ pendingRenames: rest });
+      }
+    }
+  }
 
   // One at a time: leaving the field by clicking another note asks for it twice.
-  function finishTitle(): Promise<void> {
-    titleRun = titleRun.then(() => noteStore.guarded(renameLinks));
+  function finishTitle(): Promise<boolean> {
+    titleRun = titleRun.then(async () => {
+      if (!(await flushPendingSave())) return false;
+      const id = selectedId;
+      const title = editTitle.trim();
+      if (id && title && title.toLowerCase() !== linkedTitle.trim().toLowerCase()) {
+        // The note itself is saved by now; failed links are tried again next time.
+        await noteStore.guarded(() => renameLinks(id, linkedTitle, title));
+      }
+      return true;
+    });
     return titleRun;
   }
 
-  async function renameLinks() {
-    const newTitle = editTitle.trim();
-    await flushPendingSave();
-    if (!selectedId || !newTitle || newTitle.toLowerCase() === linkedTitle.trim().toLowerCase()) return;
-    const oldTitle = linkedTitle;
-    linkedTitle = newTitle;
-    if (!oldTitle.trim()) return;
-    const count = await api.renameNoteLinks(oldTitle, newTitle);
+  async function renameLinks(id: string, from: string, to: string) {
+    const count = from.trim() ? await api.renameNoteLinks(from, to) : 0;
+    if (selectedId === id) linkedTitle = to;
+    const { [id]: _drop, ...rest } = pendingRenames();
+    saveUiState({ pendingRenames: rest });
     if (count > 0) {
       await noteStore.load();
       if (renameToastTimeout) clearTimeout(renameToastTimeout);
@@ -263,56 +340,73 @@
       renameToastTimeout = setTimeout(() => { renameToast = null; }, 4000);
     }
   }
-  onDestroy(() => { void finishTitle(); });
 
-  // A deferred save must not be lost when switching notes: we clear the timer and
-  // write immediately, while selectedId and editContent still point at the old one.
-  async function flushPendingSave() {
-    if (!saveTimeout) return;
-    clearTimeout(saveTimeout);
-    saveTimeout = null;
-    if (selectedId) {
-      await persistNote(selectedId, editTitle, editContent);
-    }
-    saving = false;
-  }
+  onDestroy(() => {
+    void finishTitle().then((ok) => {
+      if (!ok && selectedId) noteStore.keepDraft({ id: selectedId, title: editTitle, content: editContent });
+    });
+  });
 
   // Remembered on selection rather than through an $effect on selectedId: deleting
   // a note sets selectedId to null, and an effect would then erase the memory
   // instead of leaving the previous note to be reopened next time.
-  async function selectNote(note: Note) {
+  //
+  // False means the open note could not be saved and stays open.
+  async function selectNote(note: Note): Promise<boolean> {
+    if (!(await finishTitle())) return false;
+    // Typed while the links were being renamed.
+    if (dirty() && !(await flushPendingSave())) return false;
     saveUiState({ noteId: note.id });
-    await finishTitle();
     // The row was drawn before that: its text may still hold the old links, and
     // autosave would write them back.
     note = noteStore.notes.find((n) => n.id === note.id) ?? note;
-    suppressNextContentSave = true;
+    const draft = noteStore.takeDraft(note.id);
     selectedId = note.id;
-    linkedTitle = note.title;
-    editTitle = note.title;
-    editContent = note.content;
-    editTags = [...note.tags];
-    editLinkedTaskId = note.linked_task_id;
-    editProjectId = note.project_id;
+    stored = { title: note.title, content: note.content };
+    linkedTitle = pendingRenames()[note.id] ?? note.title;
+    editTitle = draft?.title ?? note.title;
+    editContent = draft?.content ?? note.content;
+    showMeta(note);
     editReminderAt = note.reminder_at ? toLocalInput(note.reminder_at) : "";
+    linkSuggesting = false;
     linkSuggestions = null;
     selectionMenu = null;
     selectionResult = null;
     // An answer about the previous note must not arrive in this one.
     selectionBusy = false;
     selectionRequestId = null;
-    summaryResult = null;
+    closeSummary();
+    extractRequestId = null;
+    extractingTasks = false;
     extractedTasks = null;
+    if (dirty()) scheduleSave();
+    return true;
   }
 
+  function showMeta(note: Note) {
+    editTags = [...note.tags];
+    editLinkedTaskId = note.linked_task_id;
+    editProjectId = note.project_id;
+  }
+
+  // The open note also changes from outside: the quick window, a bulk move, renamed links.
+  // A field the user has edited keeps the user's text.
+  $effect(() => {
+    const note = selected;
+    if (!note) return;
+    untrack(() => {
+      if (editTitle === stored.title) editTitle = note.title;
+      if (editContent === stored.content) editContent = note.content;
+      stored = { title: note.title, content: note.content };
+      showMeta(note);
+    });
+  });
+
   // CodeMirror changes editContent directly through bind:value (with no oninput
-  // hook), so autosave hangs off an $effect. suppressNextContentSave suppresses the
-  // run triggered by selectNote itself (a programmatic swap, not typing).
-  let suppressNextContentSave = false;
+  // hook), so autosave hangs off an $effect.
   $effect(() => {
     editContent;
-    if (suppressNextContentSave) { suppressNextContentSave = false; return; }
-    scheduleSave();
+    untrack(() => { if (dirty()) scheduleSave(); });
   });
 
   async function openWikiLink(title: string) {
@@ -381,11 +475,7 @@
     if (!selectedId) return;
     if (saveTimeout) clearTimeout(saveTimeout);
     saving = true;
-    const id = selectedId;
-    saveTimeout = setTimeout(async () => {
-      await persistNote(id, editTitle, editContent);
-      saving = false;
-    }, 800);
+    saveTimeout = setTimeout(() => void flushPendingSave(), 800);
   }
 
   // Tags and the task link are saved immediately (no debounce).
@@ -403,27 +493,24 @@
     editReminderAt = storedReminder ? toLocalInput(storedReminder) : "";
   });
 
-  async function saveMeta() {
+  // Only the changed field: the others may have been changed elsewhere meanwhile.
+  async function saveMeta(patch: UpdateNotePayload) {
     if (!selectedId) return;
-    await noteStore.update(selectedId, {
-      tags: editTags,
-      linked_task_id: editLinkedTaskId,
-      project_id: editProjectId,
-    });
+    await noteStore.update(selectedId, patch);
   }
 
   function addTag() {
     const t = tagInput.trim();
     if (t && !editTags.includes(t)) {
       editTags = [...editTags, t];
-      saveMeta();
+      saveMeta({ tags: editTags });
     }
     tagInput = "";
   }
 
   function removeTag(tag: string) {
     editTags = editTags.filter(t => t !== tag);
-    saveMeta();
+    saveMeta({ tags: editTags });
   }
 
   function onTagKeydown(e: KeyboardEvent) {
@@ -440,8 +527,12 @@
     // leaves the list, so the panel has nothing left to point at — close it.
     revisionsOpen = false;
     viewingRevisionId = null;
-    await noteStore.remove(selectedId);
+    if (!(await noteStore.remove(selectedId))) {
+      if (dirty()) scheduleSave();
+      return;
+    }
     selectedId = null;
+    stored = { title: "", content: "" };
     editTitle = "";
     editContent = "";
     editTags = [];
@@ -459,6 +550,12 @@
   // One window listener for the whole screen, not two: zen mode and list navigation
   // both watch Escape, and two independent handlers would have raced over it.
   function onZenKeydown(e: KeyboardEvent) {
+    // An open window or menu owns the keyboard: the list behind it must not move.
+    if (showAsk || noteMenu) return;
+    if (revisionsOpen || summarizing || summaryResult) {
+      if (e.key === "Escape" && !e.defaultPrevented) { closeRevisions(); closeSummary(); }
+      return;
+    }
     if (e.ctrlKey && e.shiftKey && e.code === "KeyZ" && selected) {
       e.preventDefault();
       toggleZen();
@@ -494,7 +591,10 @@
     focusedId = next >= 0 ? ids[next] : null;
   });
 
+  let cursorFrom: Element | null = null;
+
   function moveFocus(delta: number) {
+    cursorFrom = document.activeElement;
     const next = nextIndex(focusedIndex, delta, filteredNotes.length);
     focusedIndex = next;
     focusedId = next >= 0 ? filteredNotes[next].id : null;
@@ -511,8 +611,7 @@
   // note actually being deleted. Deleting straight from the row would leave a
   // debounced save in flight for a note that is on its way to the Trash.
   async function deleteFocused(note: Note) {
-    await selectNote(note);
-    await deleteSelected();
+    if (await selectNote(note)) await deleteSelected();
   }
 
   function onListKeydown(e: KeyboardEvent) {
@@ -540,6 +639,7 @@
     // Space opens too: a note has nothing to "complete", and leaving it unhandled
     // would scroll the page instead.
     if (action === "open" || action === "complete") {
+      if (isControl(document.activeElement, cursorFrom)) return;
       e.preventDefault();
       openNote(note);
     } else if (action === "delete") {
@@ -656,9 +756,10 @@
   // summary is not inserted into the note, it is simply there to be copied
   // anywhere — a chat, another note, a task.
   let summarizing = $state(false);
-  let summaryResult: { requestId: string; text: string; error: string | null } | null = $state(null);
+  let summaryResult: { requestId: string; text: string; error: string | null } | null = $state.raw(null);
   let summaryRequestId: string | null = null;
   let summaryCopied = $state(false);
+  let summaryCopyFailed = $state(false);
 
   async function summarizeNote() {
     if (!selected) return;
@@ -667,6 +768,7 @@
     summarizing = true;
     summaryResult = null;
     summaryCopied = false;
+    summaryCopyFailed = false;
     try {
       await api.aiSummarizeNote(requestId, editContent);
     } catch (e) {
@@ -680,16 +782,22 @@
     try {
       const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
       await writeText(summaryResult.text);
-      summaryCopied = true;
     } catch {
-      // the clipboard is unavailable — we still close the window below, just without a copy
+      // The window stays: closed, it would take the text with it.
+      summaryCopyFailed = true;
+      return;
     }
-    setTimeout(() => { summaryResult = null; summaryCopied = false; }, summaryCopied ? 400 : 0);
+    summaryCopied = true;
+    const shown = summaryResult;
+    setTimeout(() => { if (summaryResult === shown) closeSummary(); }, 400);
   }
 
   function closeSummary() {
+    summaryRequestId = null;
+    summarizing = false;
     summaryResult = null;
     summaryCopied = false;
+    summaryCopyFailed = false;
   }
 
   // --- AI extraction of tasks from a note: suggest-then-confirm, like auto-linking
@@ -736,18 +844,22 @@
     if (!extractedTasks || creatingExtractedTask) return;
     creatingExtractedTask = true;
     try {
-      for (const item of [...extractedTasks.items]) {
-        const title = item.title.trim();
-        if (!item.checked || !title) continue;
-        await api.createTask({
-          title, description: null, status: "Todo", priority: "Medium",
-          category: "Other", deadline: null, tags: [], recurrence: "None",
-          project_id: editProjectId,
-        });
-        extractedTasks = extractedTasks
-          ? { ...extractedTasks, items: extractedTasks.items.filter((i) => i.id !== item.id) }
-          : null;
-      }
+      const { items } = extractedTasks;
+      const project_id = editProjectId;
+      await noteStore.guarded(async () => {
+        for (const item of items) {
+          const title = item.title.trim();
+          if (!item.checked || !title) continue;
+          await api.createTask({
+            title, description: null, status: "Todo", priority: "Medium",
+            category: "Other", deadline: null, tags: [], recurrence: "None",
+            project_id,
+          });
+          extractedTasks = extractedTasks
+            ? { ...extractedTasks, items: extractedTasks.items.filter((i) => i.id !== item.id) }
+            : null;
+        }
+      });
       await taskStore.load();
       // An empty list closes itself: there is no point keeping a "0 of 0 created" panel.
       if (extractedTasks && extractedTasks.items.length === 0) extractedTasks = null;
@@ -791,6 +903,7 @@
   let viewingRevisionId: string | null = $state(null);
   let viewingRevisionContent = $state("");
   let revisionsBusy = $state(false);
+  let revisionsError = $state("");
 
   // --- Exporting a note to HTML ---
   // Images are stored as files on disk (images_dir/<uuid>.<ext>) and resolved in the
@@ -898,25 +1011,26 @@ ${bodyHtml}
   async function exportNoteAsHtml() {
     if (!selected) return;
     exporting = true;
-    try {
+    const title = editTitle || selected.title;
+    await noteStore.guarded(async () => {
       const rendered = renderMarkdown(editContent);
       const withImages = await embedImages(rendered);
-      const html = exportHtmlDocument(editTitle || selected.title, withImages);
+      const html = exportHtmlDocument(title, withImages);
       const path = await saveDialog({
-        defaultPath: `${(editTitle || selected.title || t("Без названия")).replace(/[/\\:*?"<>|]/g, "_")}.html`,
+        defaultPath: `${(title || t("Без названия")).replace(/[/\\:*?"<>|]/g, "_")}.html`,
         filters: [{ name: "HTML", extensions: ["html"] }],
       });
       if (!path) return;
       await api.exportNoteHtml(path, html);
-    } finally {
-      exporting = false;
-    }
+    });
+    exporting = false;
   }
 
   async function openRevisions() {
     if (!selectedId) return;
     await flushPendingSave();
     revisionsOpen = true;
+    revisionsError = "";
     viewingRevisionId = null;
     revisions = await api.getNoteRevisions(selectedId).catch(() => []);
   }
@@ -935,12 +1049,17 @@ ${bodyHtml}
     if (!selectedId) return;
     if (!confirm(t("Восстановить эту версию? Текущий текст тоже сохранится в версиях."))) return;
     revisionsBusy = true;
+    revisionsError = "";
     try {
       const updated = await api.restoreNoteRevision(rev.id);
-      editContent = updated.content;
-      suppressNextContentSave = true;
+      if (selectedId === updated.id) {
+        editContent = updated.content;
+        stored.content = updated.content;
+      }
       await noteStore.load();
       revisionsOpen = false;
+    } catch (e) {
+      revisionsError = describeError(e);
     } finally {
       revisionsBusy = false;
     }
@@ -951,7 +1070,8 @@ ${bodyHtml}
     // if nothing is selected yet: opening the section from global search or from
     // "today's note" sets selectedId first, and those requests must win over a
     // remembered one. A note deleted since last time simply does not open.
-    noteStore.load().then(() => {
+    noteStore.load().then(async () => {
+      await finishPendingRenames();
       if (selectedId) return;
       const saved = loadUiState().noteId;
       const note = saved ? noteStore.notes.find(n => n.id === saved) : undefined;
@@ -964,6 +1084,7 @@ ${bodyHtml}
     const unlisteners: UnlistenFn[] = [];
     (async () => {
       unlisteners.push(await listen<{ note_id: string; titles: string[]; error: string | null }>("ai-links", (e) => {
+        if (e.payload.note_id !== selectedId) return;
         linkSuggesting = false;
         linkSuggestions = { noteId: e.payload.note_id, titles: e.payload.titles, error: e.payload.error };
       }));
@@ -1223,7 +1344,7 @@ ${bodyHtml}
             <Select
               value={editLinkedTaskId ?? ""}
               ariaLabel={t("Задача")}
-              onChange={(v) => { editLinkedTaskId = v || null; saveMeta(); }}
+              onChange={(v) => { editLinkedTaskId = v || null; saveMeta({ linked_task_id: editLinkedTaskId }); }}
               options={[
                 { value: "", label: t("— не привязана —") },
                 // A finished task is no longer offered, but the one linked here has to keep its name.
@@ -1237,7 +1358,7 @@ ${bodyHtml}
               <Select
                 value={editProjectId ?? ""}
                 ariaLabel={t("Проект")}
-                onChange={(v) => { editProjectId = v || null; saveMeta(); }}
+                onChange={(v) => { editProjectId = v || null; saveMeta({ project_id: editProjectId }); }}
                 options={[
                   { value: "", label: t("— без проекта —") },
                   ...projectStore.projects.filter(p => !p.archived || p.id === editProjectId).map(p => ({ value: p.id, label: p.name })),
@@ -1445,10 +1566,10 @@ ${bodyHtml}
 {/if}
 
 {#if revisionsOpen}
-  <div class="backdrop" role="presentation" onclick={closeRevisions} onkeydown={(e) => e.key === "Escape" && closeRevisions()}>
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div class="dialog modal revisions-dialog" role="dialog" onclick={(e) => e.stopPropagation()}>
+  <div class="backdrop" role="presentation" use:backdropClose={closeRevisions}>
+    <div class="dialog modal revisions-dialog" role="dialog">
       <h3 class="dialog-title">{t("Версии заметки")}</h3>
+      {#if revisionsError}<p class="alert">{tErr(revisionsError)}</p>{/if}
 
       {#if revisions.length === 0}
         <p class="muted">{t("Ещё нет сохранённых версий — они появляются при правках с интервалом от 10 минут.")}</p>
@@ -1488,9 +1609,8 @@ ${bodyHtml}
 {/if}
 
 {#if summarizing || summaryResult}
-  <div class="backdrop" role="presentation" onclick={closeSummary} onkeydown={(e) => e.key === "Escape" && closeSummary()}>
-    <!-- svelte-ignore a11y_click_events_have_key_events -->
-    <div class="dialog modal summary-dialog" role="dialog" onclick={(e) => e.stopPropagation()}>
+  <div class="backdrop" role="presentation" use:backdropClose={closeSummary}>
+    <div class="dialog modal summary-dialog" role="dialog">
       <h3 class="dialog-title">{t("Резюме заметки")}</h3>
       {#if summarizing}
         <p class="muted">{t("Сжимаю заметку…")}</p>
@@ -1501,6 +1621,7 @@ ${bodyHtml}
         </div>
       {:else if summaryResult}
         <div class="summary-text">{summaryResult.text}</div>
+        {#if summaryCopyFailed}<p class="alert">{t("Не удалось скопировать. Выделите текст и скопируйте его сами.")}</p>{/if}
         <div class="actions">
           <button class="btn-ghost" onclick={closeSummary}>{t("Закрыть")}</button>
           <button class="btn-primary" onclick={copySummaryAndClose}>{summaryCopied ? t("Скопировано") : t("Скопировать и закрыть")}</button>

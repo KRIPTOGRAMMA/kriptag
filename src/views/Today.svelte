@@ -10,7 +10,8 @@
   // `t` is taken here by a local variable, so the translation helper is imported as `tr`.
   import { t as tr, i18n } from "../lib/i18n.svelte";
   import { deadlineInfo } from "../lib/taskDates";
-  import { hhmm, pad2, localeTag } from "../lib/datetime";
+  import { hhmm, pad2, localeTag, localDateKey } from "../lib/datetime";
+  import { api } from "../lib/api/tauri";
   import { daySpan, type Span } from "../lib/dayFunnel";
   // A task opens right here, without leaving for the Tasks screen
   let openTaskId = $state<string | null>(null);
@@ -95,25 +96,29 @@
       .sort((a, b) => a.deadline!.localeCompare(b.deadline!))
   );
 
-  // The day's progress: the share of completed tasks among those that belong to
-  // today (due today OR blocked today), plus anything completed today with neither.
-  const todayRelevant = $derived.by(() => {
-    const ids = new Set<string>();
-    const list: Task[] = [];
-    for (const t of taskStore.tasks) {
-      const blockToday = t.scheduled_at && isToday(t.scheduled_at);
-      const deadlineToday = t.deadline && isToday(t.deadline);
-      const completedToday = t.completed_at && isToday(t.completed_at);
-      if (blockToday || deadlineToday || completedToday) {
-        if (!ids.has(t.id)) { ids.add(t.id); list.push(t); }
-      }
-    }
-    return list;
+  // What was finished today. Asked from the backend, because a repeat moves on to its next
+  // date and keeps no trace of the finished run in the task itself.
+  const today = $derived(localDateKey(now));
+  let finishedToday = $state<string[]>([]);
+  $effect(() => {
+    void taskStore.tasks;
+    const day = today;
+    api.getCompletionsForDay(day).then((rows) => {
+      if (day === today) finishedToday = rows.map(r => r.id);
+    }).catch(() => {});
   });
+
+  // The day's progress: everything finished today, plus the tasks that belong to today
+  // (due today OR blocked today) and are still open or were finished earlier.
   const dayProgress = $derived.by(() => {
-    const total = todayRelevant.length;
-    const done = todayRelevant.filter(t => t.status === "Done").length;
-    return { total, done };
+    const finished = new Set(finishedToday);
+    const rest = taskStore.tasks.filter(t =>
+      ((t.scheduled_at && isToday(t.scheduled_at)) || (t.deadline && isToday(t.deadline)))
+      && !(t.hidden && finished.has(t.id)));
+    return {
+      total: finished.size + rest.length,
+      done: finished.size + rest.filter(t => t.status === "Done").length,
+    };
   });
 
   async function completeTask(id: string) {

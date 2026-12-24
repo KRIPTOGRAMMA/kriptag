@@ -377,12 +377,19 @@ pub async fn get_settings(pool: State<'_, SqlitePool>) -> AppResult<AppSettings>
     load_settings_raw(pool.inner()).await
 }
 
+/// Where the keys ended up: the page warns when a key lies in the database.
+#[derive(Debug, Serialize)]
+pub struct KeyStorage {
+    pub openai_in_keyring: bool,
+    pub anthropic_in_keyring: bool,
+}
+
 #[tauri::command]
 pub async fn save_settings(
     app: tauri::AppHandle,
     pool: State<'_, SqlitePool>,
     settings: AppSettings,
-) -> AppResult<()> {
+) -> AppResult<KeyStorage> {
     set_setting(pool.inner(), "ai_provider", &settings.ai_provider).await?;
     set_setting(pool.inner(), "openai_model", &settings.openai_model).await?;
     set_setting(pool.inner(), "anthropic_model", &settings.anthropic_model).await?;
@@ -457,9 +464,13 @@ pub async fn save_settings(
     // 0 means off; otherwise at least 1 month (a fractional value must not silently become 0)
     set_setting(pool.inner(), "history_cleanup_months", &(if settings.history_cleanup_months == 0 { 0 } else { settings.history_cleanup_months.max(1) }).to_string()).await?;
 
-    for (name, value, unread) in [
-        ("openai_key", &settings.openai_key, settings.openai_key_unread),
-        ("anthropic_key", &settings.anthropic_key, settings.anthropic_key_unread),
+    let mut storage = KeyStorage {
+        openai_in_keyring: settings.openai_in_keyring,
+        anthropic_in_keyring: settings.anthropic_in_keyring,
+    };
+    for (name, value, unread, in_keyring) in [
+        ("openai_key", &settings.openai_key, settings.openai_key_unread, &mut storage.openai_in_keyring),
+        ("anthropic_key", &settings.anthropic_key, settings.anthropic_key_unread, &mut storage.anthropic_in_keyring),
     ] {
         if !may_write_key(value, unread) {
             continue;
@@ -468,10 +479,12 @@ pub async fn save_settings(
             Ok(()) => {
                 // The key is in the keyring — clean up any legacy copy in the DB
                 set_setting(pool.inner(), name, "").await?;
+                *in_keyring = !value.is_empty();
             }
             Err(_) => {
                 // The keyring is unavailable — fall back to the DB as before
                 set_setting(pool.inner(), name, value).await?;
+                *in_keyring = false;
             }
         }
     }
@@ -480,7 +493,7 @@ pub async fn save_settings(
     if !crate::commands::ai::uses_local_model(&load_settings_raw(pool.inner()).await?) {
         crate::ai::sidecar::stop(&app);
     }
-    Ok(())
+    Ok(storage)
 }
 
 #[tauri::command]

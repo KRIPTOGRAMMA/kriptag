@@ -428,6 +428,8 @@
           {fmtDay(hoveredDay.date)}: {formatMinutes(hoveredDay.minutes, t)}
         {:else if ratio && weekPct !== null}
           {t("{dur} за неделю, {pct}% активного времени", { dur: formatMinutes(ratio.week_active / 60, t), pct: weekPct })}
+        {:else if ratio}
+          {t("{dur} за неделю", { dur: formatMinutes(ratio.week_active / 60, t) })}
         {/if}
       </span>
     </div>

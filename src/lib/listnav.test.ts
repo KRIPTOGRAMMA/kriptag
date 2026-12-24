@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isTypingTarget, actionForKey, nextIndex, reconcileIndex } from "./listnav";
+import { isControl, isTypingTarget, actionForKey, nextIndex, reconcileIndex } from "./listnav";
 
 describe("isTypingTarget", () => {
   it("recognises the fields the user types in", () => {
@@ -120,5 +120,16 @@ describe("reconcileIndex", () => {
 
   it("no cursor stays no cursor", () => {
     expect(reconcileIndex(null, ["a", "b"], -1)).toBe(-1);
+  });
+});
+
+describe("isControl", () => {
+  it("кнопка забирает Enter себе, пока курсор списка не сдвинули при ней", () => {
+    const button = document.createElement("button");
+    expect(isControl(button, null)).toBe(true);
+    expect(isControl(button, document.body)).toBe(true);
+    expect(isControl(button, button)).toBe(false);
+    expect(isControl(document.body, null)).toBe(false);
+    expect(isControl(null, null)).toBe(false);
   });
 });

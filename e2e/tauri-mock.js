@@ -175,8 +175,12 @@
     save_settings: ({ settings }) => {
       // Как в Rust: режим и паузу меняет ещё и трей, поэтому отсюда они не пишутся.
       const { work_mode, quiet_until } = db.settings ?? {};
-      db.settings = { ...db.settings, ...settings, work_mode, quiet_until };
+      const keys = window.__keyring
+        ? { openai_in_keyring: !!settings.openai_key, anthropic_in_keyring: !!settings.anthropic_key }
+        : { openai_in_keyring: false, anthropic_in_keyring: false };
+      db.settings = { ...db.settings, ...settings, ...keys, work_mode, quiet_until };
       persist();
+      return keys;
     },
     set_work_mode: ({ mode }) => { db.settings = { ...db.settings, work_mode: mode }; persist(); },
     // Тест страницы биндов композитора выставляет window.__forceWayland: это
@@ -292,6 +296,11 @@
         if (openBlockers(id).length === 0) commands.update_task({ id, patch: rest });
         return commands.complete_task({ id });
       }
+      // Как в Rust: вышла из «Готово» — снова открыта.
+      if (patch.status && t.hidden && !["Done", "Archived"].includes(patch.status)) {
+        t.hidden = false;
+        t.completed_at = null;
+      }
       for (const [k, v] of Object.entries(patch)) {
         if (v === undefined) continue;
         // конвенции бэкенда: пустая строка = снять значение
@@ -336,6 +345,8 @@
       // любую задачу разовой и не воспроизводил баг с повторами).
       const repeats = t.recurrence && t.recurrence !== "None";
       t.updated_at = now();
+      // Как в Rust: над выполненной задачей никто не работает.
+      for (const s of db.sessions ?? []) if (s.task_id === id && !s.ended_at) s.ended_at = now();
       if (repeats) {
         // Повтор не закрывается, а едет на следующий дедлайн и возвращается
         // в Todo из любого статуса; чеклист — план следующего прогона, сброс.
@@ -346,6 +357,7 @@
         do { next += 864e5; } while (next <= Date.now());
         t.deadline = new Date(next).toISOString();
         for (const s of t.subtasks) s.done = false;
+        (db.taskRuns ??= []).push({ task_id: t.id, completed_at: now() });
       } else {
         t.status = "Done";
         t.hidden = true;
@@ -719,7 +731,9 @@
       return Object.entries(byDay).sort().map(([date, completed]) => ({ date, completed }));
     },
     get_completions_for_day: ({ date }) =>
-      db.tasks.filter((t) => t.completed_at && localDayKey(t.completed_at) === date).map((t) => ({ id: t.id, title: t.title })),
+      db.tasks.filter((t) => (t.completed_at && localDayKey(t.completed_at) === date)
+        || (db.taskRuns ?? []).some((r) => r.task_id === t.id && localDayKey(r.completed_at) === date))
+        .map((t) => ({ id: t.id, title: t.title })),
     get_hourly_activity: () => db.hourlyActivity ?? [],
     // Помодоро: мок не гоняет реальный цикл (Study-режим не в скоупе e2e) —
     // фиксированное "off", тесты виджета переопределяют через db.pomodoro при сидировании.
@@ -947,6 +961,8 @@
       const s = { id: uuid(), task_id: taskId, started_at: now(), ended_at: null };
       db.sessions.push(s);
       t.status = "InProgress";
+      t.hidden = false;
+      t.completed_at = null;
       t.updated_at = now();
       persist();
       return { task_id: taskId, title: t.title, started_at: s.started_at, elapsed_secs: 0 };

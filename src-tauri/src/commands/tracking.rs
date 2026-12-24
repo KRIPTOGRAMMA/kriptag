@@ -55,8 +55,8 @@ pub async fn start_task_tracking_impl(pool: &SqlitePool, task_id: &str) -> AppRe
     .execute(&mut *tx)
     .await?;
 
-    // 4. Move the task to InProgress
-    sqlx::query("UPDATE tasks SET status = 'InProgress', updated_at = ? WHERE id = ?")
+    // 4. Move the task to InProgress; a finished one is open again
+    sqlx::query("UPDATE tasks SET status = 'InProgress', hidden = 0, completed_at = NULL, updated_at = ? WHERE id = ?")
         .bind(&now.to_rfc3339())
         .bind(task_id)
         .execute(&mut *tx)
