@@ -1177,7 +1177,12 @@ pub fn run() {
                     }
                 });
             }
-            app.run(|_, _| {});
+            app.run(|app, event| {
+                // Covers a restart too. The shell plugin only ends what the page started.
+                if let tauri::RunEvent::Exit = event {
+                    ai::sidecar::stop(app);
+                }
+            });
         });
 }
 #[cfg(test)]

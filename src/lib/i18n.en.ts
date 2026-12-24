@@ -934,5 +934,9 @@ export const EN: Record<string, string> = {
   "Копия сделана в более новой версии Kriptag. Сначала обновите приложение.": "The backup was made in a newer version of Kriptag. Update the app first.",
   "По этой ссылке не модель. Нужна прямая ссылка на файл; прежняя модель не тронута.": "This link is not a model. Use a direct link to the file; the previous model is untouched.",
   "Ответ ИИ не поместился целиком. Выделите фрагмент короче.": "The AI answer did not fit. Select a shorter fragment.",
+  "ИИ прервал ответ, не закончив его. Попробуйте другой текст.": "The AI stopped before finishing its answer. Try a different text.",
+  "ИИ вернул пустой ответ. Попробуйте ещё раз.": "The AI returned an empty answer. Try again.",
+  "ИИ не ответил вовремя. Попробуйте ещё раз.": "The AI did not answer in time. Try again.",
+  "Текст слишком длинный для локальной модели. Выделите фрагмент короче.": "The text is too long for the local model. Select a shorter fragment.",
   "База в копии устроена иначе, чем ожидает эта версия Kriptag.": "The database in this backup is not built the way this version of Kriptag expects.",
 };

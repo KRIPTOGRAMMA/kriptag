@@ -301,11 +301,12 @@ pub async fn download_model(app: AppHandle, url: String, kind: Option<ModelKind>
         return Err("По этой ссылке не модель. Нужна прямая ссылка на файл; прежняя модель не тронута.".into());
     }
 
-    if kind == ModelKind::Llm {
-        // It would go on answering with the old model, and on Windows it also keeps the
-        // file open, which makes replacing it fail.
-        crate::ai::sidecar::stop(&app);
-    }
+    // It would go on answering with the old model, and on Windows it also keeps the
+    // file open, which makes replacing it fail. Held until the new file is in place.
+    let _held = match kind {
+        ModelKind::Llm => Some(crate::ai::sidecar::stop_and_hold(&app).await),
+        ModelKind::Whisper => None,
+    };
     let mut renamed = std::fs::rename(&part_path, &final_path);
     for _ in 0..10 {
         if renamed.is_ok() { break; }

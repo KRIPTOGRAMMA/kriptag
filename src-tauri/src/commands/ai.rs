@@ -298,6 +298,18 @@ pub fn resolve_provider_order(
         .collect()
 }
 
+/// Whether these settings can lead to the local model. Mirrors ask_ai_inner: without a
+/// key the chosen cloud provider falls back to the local one.
+pub fn uses_local_model(s: &crate::commands::settings::AppSettings) -> bool {
+    match s.ai_provider.as_str() {
+        "none" => false,
+        _ if s.ai_fallback => true,
+        "openai" => s.openai_key.is_empty(),
+        "anthropic" => s.anthropic_key.is_empty(),
+        _ => true,
+    }
+}
+
 async fn ask_provider(
     app: &tauri::AppHandle,
     settings: &crate::commands::settings::AppSettings,
@@ -757,6 +769,23 @@ pub async fn summarize_week(app: tauri::AppHandle) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_local_model_is_kept_only_while_it_can_be_asked() {
+        let uses = |provider: &str, fallback: bool, key: &str| {
+            uses_local_model(&crate::commands::settings::AppSettings {
+                ai_provider: provider.into(),
+                ai_fallback: fallback,
+                openai_key: key.into(),
+                ..Default::default()
+            })
+        };
+        assert!(!uses("none", true, ""));
+        assert!(!uses("openai", false, "sk"));
+        assert!(uses("openai", true, "sk"));
+        assert!(uses("openai", false, ""));
+        assert!(uses("local", false, "sk"));
+    }
 
     #[test]
     fn lang_requirement_appended_per_language() {

@@ -379,6 +379,7 @@ pub async fn get_settings(pool: State<'_, SqlitePool>) -> AppResult<AppSettings>
 
 #[tauri::command]
 pub async fn save_settings(
+    app: tauri::AppHandle,
     pool: State<'_, SqlitePool>,
     settings: AppSettings,
 ) -> AppResult<()> {
@@ -475,6 +476,10 @@ pub async fn save_settings(
         }
     }
 
+    // Several gigabytes of memory, for a model nobody will ask any more.
+    if !crate::commands::ai::uses_local_model(&load_settings_raw(pool.inner()).await?) {
+        crate::ai::sidecar::stop(&app);
+    }
     Ok(())
 }
 

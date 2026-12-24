@@ -62,6 +62,25 @@ pub fn stop(app: &AppHandle) {
     }
 }
 
+// Held while a server is being started, and while its model file is being replaced: two
+// requests at once would otherwise start two servers, and one of them would be lost with
+// the whole model in memory.
+static STARTUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Stops the server and keeps it from starting until the guard is dropped.
+pub async fn stop_and_hold(app: &AppHandle) -> tokio::sync::MutexGuard<'static, ()> {
+    loop {
+        // Ends a start in progress as well: it notices within a second that its server
+        // is gone and lets go of the lock.
+        stop(app);
+        let lock = STARTUP.lock();
+        if let Ok(guard) = tokio::time::timeout(std::time::Duration::from_millis(500), lock).await {
+            stop(app);
+            return guard;
+        }
+    }
+}
+
 /// Forgets a server that is gone. By port, so that a late message from an old process
 /// does not wipe out the one started after it.
 fn forget(state: &SharedSidecar, port: u16) -> Option<CommandChild> {
@@ -73,18 +92,20 @@ fn forget(state: &SharedSidecar, port: u16) -> Option<CommandChild> {
 }
 
 pub async fn ensure_running(app: &AppHandle, state: &SharedSidecar) -> Result<u16, String> {
-    // If already ready, return port immediately.
-    let (already_ready, already_started, existing_port) = {
+    let ready_port = || {
         let s = state.lock().unwrap();
-        (s.ready, s.child.is_some(), s.port)
+        s.ready.then_some(s.port)
     };
-
-    if already_ready {
-        return Ok(existing_port);
+    if let Some(port) = ready_port() {
+        return Ok(port);
     }
-    if already_started {
-        return wait_for_ready(state, existing_port).await.map(|_| existing_port);
+    let _starting = STARTUP.lock().await;
+    // Another request may have started it while this one was waiting.
+    if let Some(port) = ready_port() {
+        return Ok(port);
     }
+    // Left by a start that was abandoned halfway.
+    stop(app);
 
     // Taken from ModelKind rather than spelled out, because this name is passed
     // to llamafile as a bare relative argument below: a literal here that drifted
@@ -248,6 +269,8 @@ const SIDECAR_LOG_LINES: usize = 40;
 async fn wait_for_ready(state: &SharedSidecar, port: u16) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{}/v1/models", port);
     let client = reqwest::Client::builder()
+        // Our own server on this machine: a system proxy would look for it elsewhere.
+        .no_proxy()
         .timeout(std::time::Duration::from_secs(2))
         .build()
         .unwrap();
@@ -446,6 +469,18 @@ mod tests {
             "бюджет старта {} с — мало для многогигабайтной модели при холодном чтении с диска",
             STARTUP_BUDGET.as_secs()
         );
+    }
+
+    #[test]
+    fn our_own_server_is_never_asked_through_a_proxy() {
+        let engine = include_str!("engine.rs");
+        for (name, src) in [("sidecar.rs", production_src()), ("engine.rs", engine)] {
+            assert_eq!(
+                src.matches("Client::builder()").count(), src.matches(".no_proxy()").count(),
+                "{name}: запрос к своему серверу уйдёт в системный прокси"
+            );
+            assert!(!src.contains("Client::new()"), "{name}: клиент без no_proxy");
+        }
     }
 
     #[test]
