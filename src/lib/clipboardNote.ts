@@ -42,6 +42,7 @@ export function parseClipboardNote(raw: string): ClipboardNote | null {
   }
 
   const title = first.slice(0, TITLE_MAX);
-  const content = lines.slice(i + 1).join("\n").trim();
+  // A first line too long for a title stays in the body as well, or its end is lost.
+  const content = lines.slice(first.length > TITLE_MAX ? i : i + 1).join("\n").trim();
   return { title, content };
 }

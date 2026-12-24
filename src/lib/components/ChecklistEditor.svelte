@@ -31,7 +31,7 @@
   import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
   import {
     CHECK_RE, toggleLine, lineIndexAt, removeLineAt, emptyAfterBackspace,
-    dropEmptyLines, repairChecklistMarkup, moveLineToEnd, parseChecklist,
+    dropEmptyLines, repairChecklistMarkup, moveLineToEnd, parseChecklist, textStartOf,
   } from "../checklistText";
 
   type Props = {
@@ -41,9 +41,11 @@
     // panel in the task list keeps it in a dictionary keyed by task id, and a
     // two-way binding to a dictionary entry is awkward there.
     onchange?: (text: string) => void;
+    /** Ctrl+Enter: what the surrounding window does on it. */
+    onSubmit?: () => void;
   };
 
-  let { value = $bindable(""), placeholder = "", onchange }: Props = $props();
+  let { value = $bindable(""), placeholder = "", onchange, onSubmit }: Props = $props();
 
   let hostEl: HTMLDivElement | undefined = $state();
   let view: EditorView | undefined;
@@ -115,9 +117,14 @@
       // Focus stays in the text: clicking a checkbox must not knock the caret out
       // of the line the user is editing.
       wrap.onmousedown = (e) => e.preventDefault();
-      box.onclick = () => {
+      box.onclick = (e) => {
         if (!view) return;
         const doc = view.state.doc.toString();
+        // An empty line is not a subtask yet: counting it would tick the next one.
+        if (parseChecklist(view.state.doc.lineAt(this.pos).text).length === 0) {
+          e.preventDefault();
+          return;
+        }
         const index = lineIndexAt(doc, this.pos);
         const toggled = toggleLine(doc, index);
         if (toggled === doc) return;
@@ -197,14 +204,14 @@
   // line would have no markup and there would be nothing to tick.
   function newSubtaskLine(v: EditorView): boolean {
     const { state } = v;
-    const at = state.selection.main.head;
+    const { from: at, to } = state.selection.main;
     // EVERY new line gets the markup, including one after an empty line. There
     // used to be an early return on an empty current line, so Enter there fell
     // through to defaultKeymap and produced a line with no checkbox — something a
     // checklist cannot contain, since every line here is a subtask.
     const insert = "\n[ ] ";
     v.dispatch({
-      changes: { from: at, to: at, insert },
+      changes: { from: at, to, insert },
       selection: { anchor: at + insert.length },
     });
     return true;
@@ -223,10 +230,74 @@
     // the combination fell through to defaultKeymap and inserted an empty unmarked
     // line — the list broke and the save did not fire.
     //
-    // We return true (the combination is handled, so CodeMirror does nothing) but do
-    // not stop the event: the keydown bubbles up to the <svelte:window> outside,
-    // which is what calls submit.
-    { key: "Mod-Enter", run: () => true },
+    // The event is marked as handled by returning true, and the windows ignore such
+    // events, so they pass in what to do.
+    { key: "Mod-Enter", run: () => { onSubmit?.(); return true; } },
+  ]);
+
+  // The caret never stands inside the hidden markup or in front of it. Home used to put
+  // it there, and the next letter landed before the brackets: "X[ ] foo".
+  const caretAfterMarkup = EditorState.transactionFilter.of((tr) => {
+    if (!tr.docChanged && !tr.selection) return tr;
+    const sel = tr.newSelection.main;
+    if (!sel.empty) return tr;
+    const line = tr.newDoc.lineAt(sel.head);
+    const start = line.from + textStartOf(line.text);
+    if (sel.head >= start) return tr;
+    return [tr, { selection: { anchor: start }, sequential: true }];
+  });
+
+  // So from the start of a line's text the way left and a deletion both lead to the
+  // line above, over the markup.
+  function atTextStart(state: EditorState) {
+    const sel = state.selection.main;
+    const line = state.doc.lineAt(sel.head);
+    const start = textStartOf(line.text);
+    return sel.empty && start > 0 && sel.head <= line.from + start ? line : null;
+  }
+
+  function leftOverMarkup(v: EditorView): boolean {
+    const line = atTextStart(v.state);
+    if (!line) return false;
+    if (line.number > 1) {
+      v.dispatch({ selection: { anchor: line.from - 1 }, scrollIntoView: true, userEvent: "select" });
+    }
+    return true;
+  }
+
+  function joinWithPrevious(v: EditorView): boolean {
+    const line = atTextStart(v.state);
+    if (!line) return false;
+    if (line.number > 1) {
+      v.dispatch({
+        changes: { from: line.from - 1, to: line.from + textStartOf(line.text) },
+        scrollIntoView: true,
+        userEvent: "delete.backward",
+      });
+    }
+    return true;
+  }
+
+  function joinWithNext(v: EditorView): boolean {
+    const { state } = v;
+    const sel = state.selection.main;
+    const line = state.doc.lineAt(sel.head);
+    if (!sel.empty || sel.head !== line.to || line.number === state.doc.lines) return false;
+    const next = state.doc.line(line.number + 1);
+    v.dispatch({
+      changes: { from: line.to, to: next.from + textStartOf(next.text) },
+      userEvent: "delete.forward",
+    });
+    return true;
+  }
+
+  const markupKeymap = keymap.of([
+    { key: "ArrowLeft", run: leftOverMarkup },
+    { key: "Mod-ArrowLeft", run: leftOverMarkup },
+    { key: "Backspace", run: joinWithPrevious },
+    { key: "Mod-Backspace", run: joinWithPrevious },
+    { key: "Delete", run: joinWithNext },
+    { key: "Mod-Delete", run: joinWithNext },
   ]);
 
   // A Backspace that erases a subtask's last letter removes the subtask entirely.
@@ -423,16 +494,22 @@
       parent: hostEl,
       state: EditorState.create({
         doc: value,
+        // Past the first line's markup: focus by Tab does not move the caret.
+        selection: { anchor: textStartOf(value.split("\n", 1)[0]) },
         extensions: [
           history(),
           drawSelection(),
           checkboxPlugin,
+          // Filters run from the last to the first, so the caret is placed in text
+          // that has already been repaired.
+          caretAfterMarkup,
           repairMarkup,
           // Our handlers come before defaultKeymap: that one would intercept
           // Backspace and delete a single invisible markup character instead of the
           // line.
           enterKeymap,
           backspaceKeymap,
+          markupKeymap,
           keymap.of([...defaultKeymap, ...historyKeymap]),
           EditorView.lineWrapping,
           cmPlaceholder(placeholder),

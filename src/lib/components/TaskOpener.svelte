@@ -33,8 +33,8 @@
   );
 
   async function handleEdit(data: CreateTaskPayload | UpdateTaskPayload) {
-    if (!task) return;
-    await taskStore.update(task.id, data as UpdateTaskPayload);
+    if (!task) return false;
+    return taskStore.update(task.id, data as UpdateTaskPayload);
   }
 </script>
 

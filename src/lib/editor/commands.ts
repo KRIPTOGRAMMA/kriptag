@@ -13,13 +13,26 @@ import { EditorSelection } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { serializeTable, emptyTable } from "../markdown";
 
-export function replaceRange(view: EditorView, from: number, to: number, text: string) {
+// Puts `text` in place of `expected`, which stood at from..to when the caller took note
+// of it. The note stays editable in between, so the place is checked: text that moved
+// is found again if it occurs exactly once, and otherwise nothing is touched and the
+// answer is false.
+export function replaceRange(view: EditorView, from: number, to: number, text: string, expected: string): boolean {
+  const { doc } = view.state;
+  if (to > doc.length || view.state.sliceDoc(from, to) !== expected) {
+    const all = view.state.sliceDoc();
+    const at = all.indexOf(expected);
+    if (!expected || at === -1 || all.indexOf(expected, at + 1) !== -1) return false;
+    from = at;
+    to = at + expected.length;
+  }
   view.dispatch({
     changes: { from, to, insert: text },
     selection: EditorSelection.cursor(from + text.length),
     scrollIntoView: true,
   });
   view.focus();
+  return true;
 }
 
 // Inserts text where the cursor is, replacing the selection if there is one —
@@ -160,7 +173,7 @@ export function insertLink(view: EditorView, emptyTemplate: string) {
   } else {
     view.dispatch({
       changes: { from: range.from, insert: emptyTemplate },
-      selection: EditorSelection.range(range.from + 1, range.from + 6),
+      selection: EditorSelection.range(range.from + 1, range.from + emptyTemplate.indexOf("]")),
       scrollIntoView: true,
     });
   }

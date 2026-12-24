@@ -390,6 +390,7 @@ mod tests {
                 tags: vec![],
                 recurrence,
                 project_id: None,
+                subtasks: vec![],
             },
         )
         .await

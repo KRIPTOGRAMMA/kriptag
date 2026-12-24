@@ -93,11 +93,9 @@ export function removeLineAt(raw: string, caret: number): string {
   return raw.slice(0, start) + raw.slice(end === raw.length ? end : end + 1);
 }
 
-// The start of a line's text, right after the hidden markup. Not exported: what
-// callers need is the answer to "will any text remain" (emptyAfterBackspace),
-// not a position in characters — with that the caller would inevitably start
-// counting columns itself and drift apart from CHECK_RE.
-function textStartOf(line: string): number {
+// The start of a line's text, right after the hidden markup: the first column where
+// the caret may stand.
+export function textStartOf(line: string): number {
   const m = CHECK_RE.exec(line);
   return m ? m[0].length : 0;
 }

@@ -9,16 +9,17 @@
   import { categoryStore } from "../stores/categories.svelte";
   import { statusStore } from "../stores/statuses.svelte";
   import { taskStore } from "../stores/tasks.svelte";
-  import { t } from "../i18n.svelte";
+  import { t, tErr } from "../i18n.svelte";
   import { toLocalInput } from "../datetime";
+  import { backdropClose } from "../backdrop";
 
   type Props = {
     task?: Task | null;
     initialDeadline?: string | null; // deadline prefill on creation (datetime-local format)
     initialStatus?: TaskStatus; // status prefill on creation (kanban: the column sets it)
-    // Returns the created task (in create mode) so the modal can append the subtasks
-    // from the inline checklist; in edit mode the return value is unused.
-    onSave: (data: CreateTaskPayload | UpdateTaskPayload) => Promise<Task | null | void>;
+    // null (creating) or false (editing) means it failed, with the reason in the task
+    // store: the modal then stays open and shows it.
+    onSave: (data: CreateTaskPayload | UpdateTaskPayload) => Promise<Task | null | boolean>;
     onClose: () => void;
   };
 
@@ -231,10 +232,25 @@
     return s.split(",").map(t => t.trim()).filter(Boolean);
   }
 
+  // Nothing typed here may be lost to a failure: the reason moves from the store's
+  // banner, which is behind this window, into the window itself.
+  async function showFailure() {
+    error = taskStore.error ?? t("Ошибка при сохранении");
+    taskStore.clearError();
+    // Part of the edit may have been written all the same.
+    await taskStore.load();
+  }
+
   async function handleSave() {
+    if (saving) return;
     if (!title.trim()) { error = t("Название не может быть пустым"); return; }
     if (recurrenceKey === "Weekdays" && weekdaysMask() === 0) {
       error = t("Выберите хотя бы один день недели");
+      return;
+    }
+    // An emptied number field gives null.
+    if (recurrenceKey === "Custom" && !(Number.isInteger(customN) && customN >= 1)) {
+      error = t("Укажите интервал повтора целым числом от 1");
       return;
     }
     saving = true;
@@ -252,11 +268,11 @@
           // Completing closes the checklist (or clears it for the next run), so the
           // checklist goes first and does not complete the task on its own.
           await applySubtaskChanges(task!.id, false);
-          await onSave(patch);
+          if (await onSave(patch) === false) { await showFailure(); return; }
         } else {
           // The checklist goes last: its final tick completes the task, and nothing
           // may be written over that.
-          await onSave(patch);
+          if (await onSave(patch) === false) { await showFailure(); return; }
           await applySubtaskChanges(task!.id, true);
           await taskStore.load();
         }
@@ -271,15 +287,9 @@
           recurrence,
           deadline: deadlineIso,
           project_id: projectId || null,
+          subtasks: parseChecklist(subsText),
         };
-        const created = await onSave(payload);
-        const newSubs = parseChecklist(subsText);
-        if (created && "id" in created && newSubs.length > 0) {
-          // Created as "Done", the task is already closed, and so are its items.
-          const items = newSubs.map((s) => ({ ...s, done: s.done || created.hidden }));
-          await api.saveSubtasks(created.id, items, status !== "Done");
-          await taskStore.load(); // create already re-read the store BEFORE the subtasks
-        }
+        if (!(await onSave(payload))) { await showFailure(); return; }
       }
       onClose();
     } catch (e) {
@@ -287,10 +297,6 @@
     } finally {
       saving = false;
     }
-  }
-
-  function handleBackdropClick(e: MouseEvent) {
-    if (e.target === e.currentTarget) onClose();
   }
 
   function handleKeydown(e: KeyboardEvent) {
@@ -307,7 +313,7 @@
 
 <svelte:window onkeydown={handleKeydown} />
 
-<div role="dialog" aria-modal="true" class="overlay backdrop" onclick={handleBackdropClick}>
+<div role="dialog" aria-modal="true" class="overlay backdrop" use:backdropClose={onClose}>
   <div class="modal dialog">
     <div class="dialog-head">
       <h2 class="dialog-title">{isEdit ? t("Редактировать задачу") : t("Новая задача")}</h2>
@@ -315,7 +321,7 @@
     </div>
 
     {#if error}
-      <div class="alert" style="margin:0;">{error}</div>
+      <div class="alert" style="margin:0;">{tErr(error)}</div>
     {/if}
 
     <label class="field">
@@ -331,7 +337,7 @@
 
     <div class="field">
       <span class="label">{t("Подзадачи")}</span>
-      <ChecklistEditor bind:value={subsText} placeholder={t("Подзадача на строку (Enter — ещё строка)")} />
+      <ChecklistEditor bind:value={subsText} onSubmit={handleSave} placeholder={t("Подзадача на строку (Enter — ещё строка)")} />
       <div class="template-row">
         <button type="button" class="btn-sm" onclick={toggleTemplatePicker}>{t("Из шаблона…")}</button>
         <button type="button" class="btn-sm" onclick={toggleSaveTemplate}

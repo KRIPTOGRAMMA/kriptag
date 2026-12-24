@@ -59,6 +59,8 @@
     // may not be mounted (the Calendar or Dashboard is open) while the store is shared.
     const unlistenNote = listen("note-created", () => noteStore.load());
     const unlistenTask = listen("task-created", () => taskStore.load());
+    // The quick window edits the pinned task.
+    void listen("task-updated", () => taskStore.load());
     // A button on a reminder's notification changes the note as well.
     void listen("note-updated", () => noteStore.load());
     void unlistenNote;

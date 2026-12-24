@@ -34,7 +34,8 @@ describe("parseClipboardNote", () => {
     const long = "я".repeat(300);
     const r = parseClipboardNote(`${long}\n${long}`)!;
     expect(r.title).toHaveLength(TITLE_MAX);
-    expect(r.content).toHaveLength(300);
+    // The full first line stays in the body: only the title may be shortened.
+    expect(r.content).toBe(`${long}\n${long}`);
   });
 
   it("внутренние пустые строки в теле сохраняются", () => {
@@ -82,5 +83,19 @@ describe("parseClipboardNote", () => {
     const r = parseClipboardNote("Заголовок\r\nтело")!;
     expect(r.title).toBe("Заголовок");
     expect(r.content).toBe("тело");
+  });
+});
+
+describe("parseClipboardNote: длинная первая строка", () => {
+  it("целиком остаётся в тексте заметки", () => {
+    const long = "слово ".repeat(60).trim();
+    const r = parseClipboardNote(`${long}\nвторая`)!;
+    expect(r.title).toHaveLength(TITLE_MAX);
+    expect(r.content).toBe(`${long}\nвторая`);
+  });
+
+  it("ровно по длине заголовка — без повтора в тексте", () => {
+    const exact = "x".repeat(TITLE_MAX);
+    expect(parseClipboardNote(`${exact}\nтело`)).toEqual({ title: exact, content: "тело" });
   });
 });

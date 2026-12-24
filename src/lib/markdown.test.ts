@@ -227,3 +227,13 @@ describe("toggleTaskListItem", () => {
     expect(toggleTaskListItem(src, -1)).toBe(src);
   });
 });
+
+describe("таблица: черта внутри ячейки", () => {
+  it("переживает запись и чтение", () => {
+    const src = "| a\\|b | c |\n| --- | --- |\n| x\\|y | 2\\|";
+    const first = parseTableAt(src, 1)!.table;
+    expect(first.header).toEqual(["a|b", "c"]);
+    expect(first.rows).toEqual([["x|y", "2|"]]);
+    expect(parseTableAt(serializeTable(first), 1)!.table).toEqual(first);
+  });
+});

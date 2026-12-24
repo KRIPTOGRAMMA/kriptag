@@ -255,7 +255,7 @@
       live.forEach((id, i) => { byId.get(id).sort_order = orders[i]; });
       persist();
     },
-    create_task: ({ task }) => {
+    create_task: ({ task: { subtasks: lines = [], ...task } }) => {
       const full = {
         id: uuid(),
         description: null,
@@ -274,8 +274,12 @@
         created_at: now(),
         updated_at: now(),
       };
+      full.subtasks = lines.map((x, i) => ({
+        id: uuid(), task_id: full.id, title: x.title.trim(), done: x.done, position: i,
+      }));
       db.tasks.push(full);
       if (full.status === "Done") { full.status = "Todo"; return commands.complete_task({ id: full.id }); }
+      if (lines.some((x) => x.done)) closeIfAllDone(full);
       persist();
       return { ...full };
     },
@@ -866,7 +870,7 @@
         error: null,
       }), 0);
     },
-    model_status: ({ kind }) => db.models?.[kind ?? "llm"] ?? { exists: false, size_bytes: 0, installed_url: null },
+    model_status: ({ kind }) => db.models?.[kind ?? "llm"] ?? { exists: false, size_bytes: 0, installed_url: null, downloading_pct: null },
     // v0.9.28: путь приходит от бэкенда (app_data_dir зависит от ОС), в моке
     // отдаём линуксовый вид — тест проверяет, что показан ответ команды, а не
     // зашитая в UI строка.

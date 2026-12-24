@@ -167,6 +167,7 @@ mod tests {
             tags: vec![],
             recurrence: None,
             project_id: None,
+            subtasks: vec![],
         }
     }
 

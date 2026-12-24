@@ -18,6 +18,12 @@ pub async fn create_task_impl(pool: &SqlitePool, task: CreateTask) -> AppResult<
     return Err(AppError::Other("Название задачи не может быть пустым".into()));
   }
 
+  let mut task = task;
+  let checklist = std::mem::take(&mut task.subtasks);
+  if checklist.iter().any(|line| line.title.trim().is_empty()) {
+    return Err(AppError::Other("Пустая подзадача".into()));
+  }
+
   let mut new_task = task.into_task();
   // An unknown category/status silently falls back (the former enum semantics)
   new_task.category = crate::commands::categories::valid_or_fallback(pool, &new_task.category).await;
@@ -27,9 +33,10 @@ pub async fn create_task_impl(pool: &SqlitePool, task: CreateTask) -> AppResult<
   if complete {
     new_task.status = "Todo".to_string();
   }
+  let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
   // A new task goes to the end of the list
   new_task.sort_order = sqlx::query_scalar::<_, i64>("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM tasks")
-    .fetch_one(pool)
+    .fetch_one(&mut *tx)
     .await?;
 
   sqlx::query(
@@ -50,13 +57,43 @@ pub async fn create_task_impl(pool: &SqlitePool, task: CreateTask) -> AppResult<
   .bind(new_task.updated_at.to_rfc3339())
   .bind(&new_task.project_id)
   .bind(new_task.sort_order)
-  .execute(pool)
+  .execute(&mut *tx)
   .await?;
+
+  for (position, line) in checklist.iter().enumerate() {
+    sqlx::query(
+      "INSERT INTO subtasks (id, task_id, title, done, position, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)"
+    )
+    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(&new_task.id)
+    .bind(line.title.trim())
+    .bind(line.done)
+    .bind(position as i64)
+    .bind(new_task.created_at.to_rfc3339())
+    .execute(&mut *tx)
+    .await?;
+  }
+  tx.commit().await?;
 
   if complete {
     return complete_task_impl(pool, new_task.id).await;
   }
-  Ok(new_task)
+  if checklist.is_empty() {
+    return Ok(new_task);
+  }
+  // Every item already ticked finishes the task, as it does when a checklist is edited.
+  if checklist.iter().any(|line| line.done) {
+    crate::commands::subtasks::complete_if_all_subtasks_done(pool, &new_task.id).await?;
+  }
+  let row = sqlx::query_as::<_, TaskRow>("SELECT * FROM tasks WHERE id = ?")
+    .bind(&new_task.id)
+    .fetch_one(pool)
+    .await?;
+  let mut created = [row.into_task()];
+  crate::commands::subtasks::attach_subtasks(pool, &mut created).await?;
+  let [created] = created;
+  Ok(created)
 }
 
 #[tauri::command]
@@ -667,6 +704,7 @@ mod tests {
             tags: vec!["a".into(), "b".into()],
             recurrence: None,
             project_id: None,
+            subtasks: vec![],
         }
     }
 
@@ -683,6 +721,58 @@ mod tests {
         assert_eq!(got.tags, vec!["a", "b"]);
         assert_eq!(got.status, "Todo");
         assert!(got.deadline.is_some());
+    }
+
+    fn line(title: &str, done: bool) -> crate::commands::subtasks::ChecklistLine {
+        crate::commands::subtasks::ChecklistLine { title: title.into(), done }
+    }
+
+    #[tokio::test]
+    async fn a_task_is_created_with_its_checklist() {
+        let pool = test_pool().await;
+        let created = create_task_impl(&pool, CreateTask {
+            subtasks: vec![line(" раз ", true), line("два", false)],
+            ..new_task("с чек-листом")
+        }).await.unwrap();
+        let subs: Vec<_> = created.subtasks.iter().map(|s| (s.title.as_str(), s.done)).collect();
+        assert_eq!(subs, [("раз", true), ("два", false)]);
+        assert_eq!(created.status, "Todo");
+    }
+
+    // The point of one transaction: a failed checklist leaves no task behind, so
+    // pressing "Create" again cannot make a second one.
+    #[tokio::test]
+    async fn a_failed_checklist_leaves_no_task() {
+        let pool = test_pool().await;
+        sqlx::query(
+            "CREATE TRIGGER fail BEFORE INSERT ON subtasks WHEN NEW.title = 'сбой'
+             BEGIN SELECT RAISE(ABORT, 'нет'); END",
+        ).execute(&pool).await.unwrap();
+        let result = create_task_impl(&pool, CreateTask {
+            subtasks: vec![line("раз", false), line("сбой", false)],
+            ..new_task("задача")
+        }).await;
+        assert!(result.is_err());
+        assert!(get_tasks_impl(&pool).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_checklist_created_all_ticked_finishes_the_task() {
+        let pool = test_pool().await;
+        let created = create_task_impl(&pool, CreateTask {
+            subtasks: vec![line("раз", true), line("два", true)],
+            ..new_task("готовая")
+        }).await.unwrap();
+        assert!(created.hidden);
+
+        let done = create_task_impl(&pool, CreateTask {
+            status: "Done".into(),
+            subtasks: vec![line("раз", false)],
+            ..new_task("сразу готово")
+        }).await.unwrap();
+        assert!(done.hidden);
+        let subs = crate::commands::subtasks::get_subtasks_impl(&pool, &done.id).await.unwrap();
+        assert!(subs[0].done);
     }
 
     #[tokio::test]

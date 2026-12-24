@@ -19,7 +19,7 @@
   import { markdown } from "@codemirror/lang-markdown";
   import { syntaxTree } from "@codemirror/language";
   import {
-    autocompletion, completionKeymap,
+    autocompletion, completionKeymap, type Completion,
     type CompletionContext, type CompletionResult,
   } from "@codemirror/autocomplete";
   import { convertFileSrc } from "@tauri-apps/api/core";
@@ -337,15 +337,30 @@
         return [headCells, ...bodyRows];
       }
       function readCellText(el: HTMLElement): string {
-        return el.textContent ?? "";
+        // A line break cannot live inside a table row.
+        return (el.textContent ?? "").replace(/\s*\n\s*/g, " ").trim();
       }
-      function commitFromDom() {
-        if (committedOnce) return;
-        committedOnce = true;
+      // False when no cell has changed. CodeMirror keeps this very DOM then, so nothing
+      // may be marked as committed: the next edit in it still has to be written.
+      function commitFromDom(): boolean {
+        if (committedOnce) return true;
         const grid = cellsGrid();
         const header = grid[0].map(readCellText);
         const rows = grid.slice(1).map(r => r.map(readCellText));
+        if (JSON.stringify([header, rows]) === JSON.stringify([self.table.header, self.table.rows])) return false;
+        committedOnce = true;
         self.commit(wrap, { header, align: self.table.align, rows });
+        if (wrap.isConnected) committedOnce = false;
+        return true;
+      }
+      // The target is recorded beforehand: a commit rebuilds the table's DOM
+      // synchronously inside view.dispatch, and focusCell() right after it could reach
+      // for removed nodes of the old widget. Without a commit there is no rebuild.
+      function commitAndFocus(rowIndex: number, colIndex: number) {
+        pendingTableFocus = { rowIndex, colIndex };
+        if (commitFromDom()) return;
+        pendingTableFocus = null;
+        focusCell(rowIndex, colIndex);
       }
       function focusCell(rowIndex: number, colIndex: number) {
         const grid = cellsGrid();
@@ -399,16 +414,10 @@
                 ? { rowIndex, colIndex: colIndex + 1 }
                 : { rowIndex: rowIndex + 1, colIndex: 0 };
             }
-            // commitFromDom() rebuilds the table's DOM synchronously inside
-            // view.dispatch, so we record the focus target beforehand rather than
-            // calling focusCell() right after: by then headRow/tbody may already point
-            // at removed nodes of the old widget.
-            pendingTableFocus = target;
-            commitFromDom();
+            commitAndFocus(target.rowIndex, target.colIndex);
           } else if (e.key === "Enter") {
             e.preventDefault();
-            pendingTableFocus = { rowIndex: rowIndex + 1, colIndex };
-            commitFromDom();
+            commitAndFocus(rowIndex + 1, colIndex);
           } else if (e.key === "Escape") {
             (el as HTMLElement).blur();
           }
@@ -518,7 +527,8 @@
       const text = line.text;
 
       // Headings: the whole line is tagged with a size class and the '#' marker hidden
-      const hLevel = text.startsWith("#") ? /^#{1,6}/.exec(text)?.[0].length ?? 0 : 0;
+      // A heading needs a space after the marker: "#tag" is ordinary text.
+      const hLevel = inCode(line.from, codePositions) ? 0 : /^#{1,6}(?=\s|$)/.exec(text)?.[0].length ?? 0;
       if (hLevel > 0) {
         items.push({
           from: line.from, to: line.from,
@@ -526,7 +536,8 @@
         });
         if (!raw) {
           items.push({
-            from: line.from, to: line.from + hLevel + 1,
+            // Not past the line: a bare "#" has no space after it.
+            from: line.from, to: Math.min(line.to, line.from + hLevel + 1),
             deco: Decoration.replace({}),
           });
         }
@@ -726,6 +737,18 @@
   // we trigger it via view.dispatch (an empty transaction still calls update).
   let forceRebuild = false;
 
+  // The toolbar button inserts "[[]]" at once, so the closing pair may be there already.
+  function applyWikiLink(title: string) {
+    return (v: EditorView, _c: Completion, from: number, to: number) => {
+      const closed = v.state.sliceDoc(to, to + 2) === "]]";
+      v.dispatch({
+        changes: { from, to, insert: closed ? title : `${title}]]` },
+        selection: { anchor: from + title.length + 2 },
+        userEvent: "input.complete",
+      });
+    };
+  }
+
   function wikiLinkCompletion(context: CompletionContext): CompletionResult | null {
     const word = context.matchBefore(/\[\[[^\[\]]*/);
     if (!word) return null;
@@ -733,7 +756,7 @@
     const options = linkCtx.knownTitles
       .filter(t => t.toLowerCase().includes(query))
       .slice(0, 8)
-      .map(t => ({ label: t, apply: `${t}]]` }));
+      .map(t => ({ label: t, apply: applyWikiLink(t) }));
     if (options.length === 0) return null;
     return { from: word.from + 2, options, filter: false };
   }
@@ -1113,12 +1136,6 @@
     if (v.state.selection.main.empty) onSelectionChange(null);
   }
 
-  // Replaces a range with the result of an AI action on the selection. from/to are
-  // the positions as of when the menu opened; the caller must await the model's
-  // reply before calling this method, but the document may have changed meanwhile.
-  // If the range no longer matches the current selection (the user clicked or
-  // typed), the edit is still applied at the same numeric positions — safe, since
-  // this is a final confirmed user action rather than a background operation.
   // Dictation by Ctrl+Shift+D: the same recording the microphone button drives, so
   // the key and the button never disagree about whether one is running.
   //
@@ -1133,8 +1150,8 @@
   // The public surface is unchanged: same names, same signatures, so EditorExports
   // in Notes.svelte and every caller keep working. Only the bodies moved — into
   // lib/editor/commands.ts, where vitest can reach them.
-  export function replaceRange(from: number, to: number, text: string) {
-    if (view) cmd.replaceRange(view, from, to, text);
+  export function replaceRange(from: number, to: number, text: string, expected: string): boolean {
+    return view ? cmd.replaceRange(view, from, to, text, expected) : false;
   }
 
   export function insertAtCursor(text: string) {

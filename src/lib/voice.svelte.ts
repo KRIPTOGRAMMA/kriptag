@@ -12,21 +12,32 @@
 import { api } from "./api/tauri";
 
 class VoiceRecorder {
-  /// Whether voice input can run at all: model plus sidecar. Checked once.
+  /// Whether voice input can run at all: model plus sidecar.
   available = $state(false);
   recording = $state(false);
   /// True while the backend is starting or transcribing — the slow half.
   busy = $state(false);
   error: string | null = $state(null);
 
-  #checked = false;
+  // Raised by cancel(), so an answer still on its way is recognised as unwanted.
+  #cancels = 0;
 
-  /// Resolves availability once per window; repeated calls are free.
+  /// Only "yes" is remembered: the model may be downloaded later in the same run.
   async ensureChecked() {
-    if (this.#checked) return this.available;
-    this.#checked = true;
+    if (this.available) return true;
     this.available = await api.voiceAvailable().catch(() => false);
     return this.available;
+  }
+
+  /// Drops the recording, or the text still being recognised. Called when the window
+  /// it belongs to goes away: the microphone must not stay on with nothing on screen.
+  async cancel() {
+    if (!this.recording && !this.busy) return;
+    this.#cancels++;
+    this.error = null;
+    if (!this.recording) return;
+    this.recording = false;
+    await api.cancelVoiceRecording().catch(() => {});
   }
 
   /// Starts or stops depending on the current state, returning the recognised text
@@ -35,12 +46,14 @@ class VoiceRecorder {
   async toggle(): Promise<string | null> {
     if (this.busy) return null;
     this.error = null;
+    const cancels = this.#cancels;
 
     if (!this.recording) {
       this.busy = true;
       try {
         await api.startVoiceRecording();
-        this.recording = true;
+        if (cancels === this.#cancels) this.recording = true;
+        else await api.cancelVoiceRecording();
       } catch (e) {
         this.error = String(e);
       } finally {
@@ -55,7 +68,7 @@ class VoiceRecorder {
     this.recording = false;
     try {
       const text = await api.stopVoiceRecording();
-      return text || null;
+      return cancels === this.#cancels ? text || null : null;
     } catch (e) {
       this.error = String(e);
       return null;

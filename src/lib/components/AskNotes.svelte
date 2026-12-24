@@ -14,6 +14,7 @@
   import { t, tErr } from "../i18n.svelte";
   import { listen } from "@tauri-apps/api/event";
   import { onMount } from "svelte";
+  import { backdropClose } from "../backdrop";
 
   let { initialQuestion = "", onClose, onSelectNote }: {
     initialQuestion?: string;
@@ -55,8 +56,8 @@
   function onKeydown(e: KeyboardEvent) {
     if (e.key === "Escape") { e.preventDefault(); onClose(); return; }
     // Enter asks, Shift+Enter breaks the line — the same rule as the quick
-    // capture window, so the gesture carries over.
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); }
+    // capture window, so the gesture carries over. On a button Enter presses it.
+    if (e.key === "Enter" && !e.shiftKey && !(e.target as HTMLElement).closest?.("button")) { e.preventDefault(); ask(); }
   }
 
   onMount(() => {
@@ -87,7 +88,7 @@
   role="button"
   tabindex="-1"
   class="overlay backdrop"
-  onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+  use:backdropClose={onClose}
   onkeydown={() => {}}
 >
   <div class="modal panel ask-modal">

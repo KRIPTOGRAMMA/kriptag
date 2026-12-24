@@ -1,6 +1,7 @@
 <script lang="ts">
   import { routineStore } from "../stores/routines.svelte";
   import { onMount } from "svelte";
+  import { backdropClose } from "../backdrop";
   import Icon from "./Icon.svelte";
   import Switch from "./Switch.svelte";
 
@@ -85,7 +86,7 @@
 
 <svelte:window onkeydown={(e) => { if (e.key === "Escape") onClose(); }} />
 
-<div class="overlay backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+<div class="overlay backdrop" role="presentation" use:backdropClose={onClose}>
   <div class="modal dialog" role="dialog" aria-modal="true" aria-labelledby="routines-title" tabindex="-1">
     <div class="head">
       <h3 class="dialog-title" id="routines-title">{tr("Рутины")}</h3>

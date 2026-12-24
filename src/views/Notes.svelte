@@ -20,7 +20,7 @@
   import { stampLabel } from "../lib/taskDates";
   import { isTypingTarget, actionForKey, nextIndex, reconcileIndex } from "../lib/listnav";
   import { loadUiState, saveUiState, restoreOneOf } from "../lib/uistate";
-  type EditorExports = { focus: () => void; formatBold: () => void; formatItalic: () => void; formatCode: () => void; formatHeading: () => void; formatChecklist: () => void; formatWikiLink: () => void; formatQuote: () => void; formatOrderedList: () => void; formatLink: () => void; insertTable: () => void; replaceRange: (from: number, to: number, text: string) => void; insertAtCursor: (text: string) => void };
+  type EditorExports = { focus: () => void; formatBold: () => void; formatItalic: () => void; formatCode: () => void; formatHeading: () => void; formatChecklist: () => void; formatWikiLink: () => void; formatQuote: () => void; formatOrderedList: () => void; formatLink: () => void; insertTable: () => void; replaceRange: (from: number, to: number, text: string, expected: string) => boolean; insertAtCursor: (text: string) => void };
   let editorRef: EditorExports | undefined = $state();
 
   let selectedId: string | null = $state(null);
@@ -298,6 +298,9 @@
     linkSuggestions = null;
     selectionMenu = null;
     selectionResult = null;
+    // An answer about the previous note must not arrive in this one.
+    selectionBusy = false;
+    selectionRequestId = null;
     summaryResult = null;
     extractedTasks = null;
   }
@@ -633,7 +636,11 @@
 
   function acceptSelectionResult() {
     if (!selectionMenu || !selectionResult || selectionResult.error) return;
-    editorRef?.replaceRange(selectionMenu.from, selectionMenu.to, selectionResult.text);
+    const { from, to, text } = selectionMenu;
+    if (!editorRef?.replaceRange(from, to, selectionResult.text, text)) {
+      selectionResult = { ...selectionResult, error: t("Текст изменился, пока ИИ отвечал. Выделите его заново.") };
+      return;
+    }
     selectionMenu = null;
     selectionResult = null;
   }

@@ -125,6 +125,8 @@ export interface CreateTaskPayload {
   tags: string[];
   recurrence: Recurrence;
   project_id?: string | null;
+  // Saved in one step with the task, so a failure never leaves half of it behind.
+  subtasks?: { title: string; done: boolean }[];
 }
 
 export interface UpdateTaskPayload {

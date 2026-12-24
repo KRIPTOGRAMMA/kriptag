@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
-  insertAtCursor, wrapSelection, toggleLinePrefix, toggleOrderedList, insertLink, insertTable,
+  replaceRange, insertAtCursor, wrapSelection, toggleLinePrefix, toggleOrderedList, insertLink, insertTable,
 } from "./commands";
 
 // CodeMirror needs a DOM; vitest runs jsdom (vitest.config.ts), and the view
@@ -195,6 +195,42 @@ describe("insertTable", () => {
     const v = editor("", 0);
     insertTable(v);
     expect(textOf(v).startsWith("\n|")).toBe(true);
+    v.destroy();
+  });
+});
+
+// The AI answers after a while, and the note stays editable in the meantime.
+describe("replaceRange", () => {
+  it("текст на месте — заменяется", () => {
+    const v = editor("раз два три");
+    expect(replaceRange(v, 4, 7, "2", "два")).toBe(true);
+    expect(textOf(v)).toBe("раз 2 три");
+    v.destroy();
+  });
+
+  it("выше добавили строку — замена находит сдвинувшийся текст", () => {
+    const v = editor("новая строка\nраз два три");
+    expect(replaceRange(v, 4, 7, "2", "два")).toBe(true);
+    expect(textOf(v)).toBe("новая строка\nраз 2 три");
+    v.destroy();
+  });
+
+  it("текста нет или он встречается дважды — документ не тронут", () => {
+    for (const doc of ["раз", "xx два два"]) {
+      const v = editor(doc);
+      expect(replaceRange(v, 4, 6, "2", "два")).toBe(false);
+      expect(textOf(v)).toBe(doc);
+      v.destroy();
+    }
+  });
+});
+
+describe("insertLink: шаблон на английском", () => {
+  it("выделено слово целиком и без скобки", () => {
+    const v = editor("", 0);
+    insertLink(v, "[text](url)");
+    const { from, to } = v.state.selection.main;
+    expect(v.state.sliceDoc(from, to)).toBe("text");
     v.destroy();
   });
 });

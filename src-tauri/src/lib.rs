@@ -944,6 +944,9 @@ pub fn run() {
                             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                                 api.prevent_close();
                                 let _ = win.hide();
+                                // The page does not learn about this by itself, and a
+                                // dictation in it would keep the microphone on.
+                                let _ = win.app_handle().emit_to(QUICK_WINDOW_LABEL, "quick-hidden", ());
                             }
                         });
                     }

@@ -1114,6 +1114,7 @@ mod tests {
             tags: vec![],
             recurrence: Some(crate::core::task::Recurrence::Daily),
             project_id: None,
+            subtasks: vec![],
         };
         let t = crate::commands::tasks::create_task_impl(&pool, ct).await.unwrap();
 

@@ -103,7 +103,7 @@ const DELIMITER_CELL = /^:?-+:?$/;
 function splitRow(line: string): string[] {
   let s = line.trim();
   if (s.startsWith("|")) s = s.slice(1);
-  if (s.endsWith("|")) s = s.slice(0, -1);
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
   const cells: string[] = [];
   let cur = "";
   for (let i = 0; i < s.length; i++) {
@@ -152,7 +152,10 @@ export function parseTableAt(doc: string, startLine: number): { table: ParsedTab
 // Serialization back into markdown, padding the columns with spaces for the sake of
 // the raw text's readability (not required by GFM, but it makes the table pleasant
 // to look at outside live preview too, for instance when exported to .md).
-export function serializeTable(table: ParsedTable): string {
+export function serializeTable(source: ParsedTable): string {
+  // splitRow unescapes a pipe inside a cell; written back bare it would start a new one.
+  const escape = (cells: string[]) => cells.map(c => (c ?? "").replaceAll("|", "\\|"));
+  const table: ParsedTable = { ...source, header: escape(source.header), rows: source.rows.map(escape) };
   const cols = table.header.length;
   const widths = Array.from({ length: cols }, (_, c) => {
     const cellLens = table.rows.map(r => (r[c] ?? "").length);

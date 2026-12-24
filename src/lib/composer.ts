@@ -73,11 +73,18 @@ const PRIORITY_WORDS: Record<string, ParsedTaskMeta["priority"]> = {
   "средний": "Medium", "средн": "Medium", "норм": "Medium", "обычный": "Medium",
   "высокий": "High", "высок": "High", "срочно": "High", "важно": "High",
   "критический": "Critical", "критично": "Critical", "критик": "Critical",
+  "low": "Low",
+  "medium": "Medium", "normal": "Medium",
+  "high": "High", "urgent": "High", "important": "High",
+  "critical": "Critical",
 };
 
+// Both languages at once, whatever the interface is set to: titles are mixed anyway.
 const WEEKDAYS: Record<string, number> = {
   "понедельник": 1, "вторник": 2, "среда": 3, "среду": 3, "четверг": 4,
   "пятница": 5, "пятницу": 5, "суббота": 6, "субботу": 6, "воскресенье": 0,
+  "monday": 1, "tuesday": 2, "wednesday": 3, "thursday": 4, "friday": 5,
+  "saturday": 6, "sunday": 0,
 };
 
 function matchPriority(word: string): ParsedTaskMeta["priority"] {
@@ -141,11 +148,11 @@ export function parseTaskText(rawTitle: string, now: Date = new Date()): ParsedT
     }
 
     const lower = token.toLowerCase().replace(/[.,!?]+$/, "");
-    if (lower === "сегодня") {
+    if (lower === "сегодня" || lower === "today") {
       datePart = applyTime(now, 0, 0);
       continue;
     }
-    if (lower === "завтра") {
+    if (lower === "завтра" || lower === "tomorrow") {
       datePart = applyTime(now, 0, 0);
       datePart.setDate(datePart.getDate() + 1);
       continue;
@@ -155,7 +162,7 @@ export function parseTaskText(rawTitle: string, now: Date = new Date()): ParsedT
       datePart.setDate(datePart.getDate() + 2);
       continue;
     }
-    if (lower in WEEKDAYS) {
+    if (Object.hasOwn(WEEKDAYS, lower)) {
       datePart = applyTime(nextWeekday(now, WEEKDAYS[lower]), 0, 0);
       continue;
     }

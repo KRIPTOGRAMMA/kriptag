@@ -177,3 +177,28 @@ describe("matchCategoryQuery", () => {
     expect(matchCategoryQuery(categories, "отдых")).toBeNull();
   });
 });
+
+describe("parseTaskText: английские слова", () => {
+  const now = new Date(2026, 6, 15, 10, 0); // a Wednesday
+
+  it("пример из английской справки разбирается целиком", () => {
+    const r = parseTaskText("tomorrow 15:00 call !high @work", now);
+    expect(r.title).toBe("call");
+    expect(r.priority).toBe("High");
+    expect(r.categoryQuery).toBe("work");
+    expect(r.deadline).toEqual(new Date(2026, 6, 16, 15, 0));
+  });
+
+  it("день недели", () => {
+    const r = parseTaskText("report Friday", now);
+    expect(r.title).toBe("report");
+    expect(r.deadline).toEqual(new Date(2026, 6, 17));
+  });
+
+  // Every object inherits these names.
+  it("constructor и toString — обычные слова", () => {
+    const r = parseTaskText("fix constructor toString bug", now);
+    expect(r.title).toBe("fix constructor toString bug");
+    expect(r.deadline).toBeNull();
+  });
+});

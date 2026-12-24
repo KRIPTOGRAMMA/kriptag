@@ -18,10 +18,12 @@
   import { api } from "../api/tauri";
   import type { TaskSnippet, NoteSnippet } from "../types";
 
-  import { t, i18n } from "../i18n.svelte";
+  import { t, tErr, i18n } from "../i18n.svelte";
   import Icon from "./Icon.svelte";
+  import { backdropClose } from "../backdrop";
   import { projectStore } from "../stores/projects.svelte";
   import { deadlineInfo } from "../taskDates";
+  import { describeError } from "../guard";
   import { splitMarks, splitMatches, type Part } from "../highlight";
 
   let { commands = [] as PaletteCommand[], onClose, onSelectTask, onSelectNote }: {
@@ -44,20 +46,35 @@
   let filteredCommands: PaletteCommand[] = $state([]);
 
   let searchToken = 0;
+  let searching = $state(false);
+  let searchError: string | null = $state(null);
   async function runSearch() {
     const q = query.trim();
     const token = ++searchToken;
-    let tasks: TaskSnippet[] = [];
-    let notes: NoteSnippet[] = [];
-    if (q) {
-      const res = await Promise.all([
+    searchError = null;
+    searching = q !== "";
+    // At once, before the search answers: Enter acts on what is listed, and that must
+    // never be what the previous query had found.
+    show(q, [], []);
+    if (!q) return;
+    try {
+      const [tasks, notes] = await Promise.all([
         api.searchTasksSnippet(q),
         api.searchNotesSnippet(q),
       ]);
-      tasks = res[0];
-      notes = res[1];
+      if (token !== searchToken) return;
+      // The commands stand first and stay as they are, so the cursor keeps its place.
+      const at = activeIndex;
+      show(q, tasks, notes);
+      if (at > 0) activeIndex = at;
+    } catch (e) {
+      if (token === searchToken) searchError = describeError(e);
+    } finally {
+      if (token === searchToken) searching = false;
     }
-    if (token !== searchToken) return;
+  }
+
+  function show(q: string, tasks: TaskSnippet[], notes: NoteSnippet[]) {
     taskResults = tasks;
     noteResults = notes;
     rebuild(q, tasks, notes);
@@ -125,7 +142,7 @@
 <div
   role="presentation"
   class="overlay backdrop"
-  onclick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+  use:backdropClose={onClose}
 >
   <div class="modal panel" role="dialog" aria-modal="true" aria-label={t("Поиск")}>
     <div class="search-head">
@@ -188,8 +205,9 @@
           {/if}
         </button>
       {:else}
-        <p class="empty">{t("Ничего не найдено")}</p>
+        {#if !searching && !searchError}<p class="empty">{t("Ничего не найдено")}</p>{/if}
       {/each}
+      {#if searchError}<p class="alert" role="alert">{tErr(searchError)}</p>{/if}
     </div>
 
     <div class="keys">

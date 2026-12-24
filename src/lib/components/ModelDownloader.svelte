@@ -22,7 +22,10 @@
   let downloading = $state(false);
   let pct = $state(0);
   let error: string | null = $state(null);
-  let unlisten: (() => void) | null = null;
+  let unlisten: (() => void)[] = [];
+  let destroyed = false;
+  // Started from this very picker, so its end comes as the answer to the command.
+  let own = false;
 
   // Decimal units, as in the names of the download pages; below a gigabyte the size
   // is in megabytes, or the smallest speech model would read as "0.1 GB".
@@ -40,6 +43,11 @@
     exists = s.exists;
     sizeBytes = s.size_bytes;
     installedUrl = s.installed_url;
+    // A download goes on in the backend after this picker has left the screen.
+    if (s.downloading_pct != null) {
+      downloading = true;
+      pct = s.downloading_pct;
+    }
   }
 
   /// Points the picker at the model that is actually installed.
@@ -65,6 +73,20 @@
 
   onMount(async () => {
     try {
+      // Before the status is read, or a download ending in between would go unnoticed.
+      // Both pickers hear the same events, so each ignores the other's progress —
+      // otherwise downloading the chat model would animate the voice picker too.
+      unlisten.push(await listen<{ pct: number; kind: ModelKind }>("model-download-progress", ({ payload }) => {
+        if (payload.kind !== kind) return;
+        pct = payload.pct;
+      }));
+      unlisten.push(await listen<{ kind: ModelKind; error: string | null }>("model-download-finished", ({ payload }) => {
+        if (payload.kind !== kind || own) return;
+        downloading = false;
+        error = payload.error;
+        refresh().then(selectInstalled).catch((e) => { error = String(e); });
+      }));
+      if (destroyed) { stopListening(); return; }
       options = await api.listModelOptions(kind);
       const recommended = options.find(o => o.recommended) ?? options[0];
       if (recommended) selectedId = recommended.id;
@@ -72,21 +94,21 @@
       // After refresh, so the installed model wins over the recommended default.
       // The recommendation is only what to pick when nothing is installed yet.
       selectInstalled();
-      // Both pickers hear the same event, so each ignores the other's progress —
-      // otherwise downloading the chat model would animate the voice picker too.
-      unlisten = await listen<{ pct: number; kind: ModelKind }>("model-download-progress", ({ payload }) => {
-        if (payload.kind !== kind) return;
-        pct = payload.pct;
-      });
     } catch (e) {
       error = String(e);
     }
   });
 
-  onDestroy(() => unlisten?.());
+  function stopListening() {
+    for (const stop of unlisten) stop();
+    unlisten = [];
+  }
+
+  onDestroy(() => { destroyed = true; stopListening(); });
 
   async function download() {
     if (!selectedUrl) return;
+    own = true;
     error = null;
     downloading = true;
     pct = 0;
@@ -96,6 +118,7 @@
     } catch (e) {
       error = String(e);
     } finally {
+      own = false;
       downloading = false;
     }
   }

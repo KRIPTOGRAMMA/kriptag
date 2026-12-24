@@ -40,9 +40,9 @@ export const taskStore = {
   // An arbitrary operation under the same error banner as the rest of the store: the
   // checklist in a row's panel sends its diff through several api calls and does not
   // fit the ready-made methods, yet it must surface an error in the same place the
-  // user expects one.
-  async guarded(op: () => Promise<void>): Promise<void> {
-    await guard(async () => { await op(); }, undefined);
+  // user expects one. False means it failed.
+  async guarded(op: () => Promise<void>): Promise<boolean> {
+    return guard(async () => { await op(); return true; }, false);
   },
   get focusTaskId() { return focusTaskId; },
   requestFocus(id: string) { focusTaskId = id; },
@@ -58,18 +58,17 @@ export const taskStore = {
     tasks = await guard(() => api.getTasks(), tasks);
   },
 
-  // Returns the created task: the modal needs the id to append the subtasks from the
-  // inline checklist right after creation.
+  // Returns the created task, or null when it failed: the modal then stays open.
   async create(payload: CreateTaskPayload): Promise<Task | null> {
     const task = await guard(() => api.createTask(payload), null);
     if (task) await taskStore.load();
     return task;
   },
 
-  async update(id: string, patch: UpdateTaskPayload) {
-    if (await guard(async () => { await api.updateTask(id, patch); return true; }, false)) {
-      await taskStore.load();
-    }
+  async update(id: string, patch: UpdateTaskPayload): Promise<boolean> {
+    const ok = await guard(async () => { await api.updateTask(id, patch); return true; }, false);
+    if (ok) await taskStore.load();
+    return ok;
   },
 
   async complete(id: string) {

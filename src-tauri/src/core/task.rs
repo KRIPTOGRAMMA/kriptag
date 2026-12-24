@@ -117,6 +117,10 @@ pub struct CreateTask {
   pub recurrence: Option<Recurrence>,
   #[serde(default)]
   pub project_id: Option<String>,
+  // Saved together with the task: a checklist that failed on its own left the task
+  // behind, and pressing "Create" again made a second one.
+  #[serde(default)]
+  pub subtasks: Vec<crate::commands::subtasks::ChecklistLine>,
 }
 
 #[derive(Deserialize, Default)]

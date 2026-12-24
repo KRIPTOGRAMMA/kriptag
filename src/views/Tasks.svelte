@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
+  import { backdropClose } from "../lib/backdrop";
   import { listen } from "@tauri-apps/api/event";
   import { taskStore } from "../lib/stores/tasks.svelte";
   import { projectStore } from "../lib/stores/projects.svelte";
@@ -534,9 +535,14 @@
     // status is already set by the modal (initialStatus), but the actual tracking
     // timer is started by a separate call, as everywhere else in the app.
     if (created && payload.status === "InProgress") {
-      await api.startTaskTracking(created.id);
-      trackingId = created.id;
-      await taskStore.load();
+      try {
+        await api.startTaskTracking(created.id);
+        trackingId = created.id;
+        await taskStore.load();
+      } catch (e) {
+        // The task exists by now: failing here would invite creating it once more.
+        aiError = String(e);
+      }
     }
     return created;
   }
@@ -588,7 +594,7 @@
       // The active project filter is a sensible default for a new task
       const projectId = projectFilter !== "all" && projectFilter !== "none" ? projectFilter : null;
       const categoryId = meta.categoryQuery ? matchCategoryQuery(categoryStore.categories, meta.categoryQuery) : null;
-      const task = await api.createTask({
+      await api.createTask({
         title: meta.title || draft.title,
         description: draft.description || null,
         status: "Todo",
@@ -598,10 +604,8 @@
         tags: meta.tags,
         recurrence: "None",
         project_id: projectId,
+        subtasks: draft.subtasks.map((title) => ({ title, done: false })),
       });
-      for (const sub of draft.subtasks) {
-        await api.addSubtask(task.id, sub);
-      }
       composerText = "";
       await taskStore.load();
     } catch (e) {
@@ -612,8 +616,8 @@
   }
 
   async function handleEdit(data: CreateTaskPayload | UpdateTaskPayload) {
-    if (!editingTask) return;
-    await taskStore.update(editingTask.id, data as UpdateTaskPayload);
+    if (!editingTask) return false;
+    return taskStore.update(editingTask.id, data as UpdateTaskPayload);
   }
 
   async function handleSearch() {
@@ -667,6 +671,8 @@
   let subsText = $state<Record<string, string>>({});
   let subsTimers: Record<string, ReturnType<typeof setTimeout>> = {};
   let subsBusy = $state<Record<string, boolean>>({});
+  // Text that could not be saved: kept until the next edit saves it.
+  let subsFailed: Record<string, boolean> = {};
 
   // The panel's text is kept separately from the store: while the user types the
   // store is re-read (by a neighbouring task, for instance) and would clobber the
@@ -686,7 +692,7 @@
   // place, so a plain truthiness check would report "pending" forever after the
   // first edit and freeze the cache permanently.
   function subsPending(id: string): boolean {
-    return subsBusy[id] === true || subsTimers[id] !== undefined;
+    return subsBusy[id] === true || subsFailed[id] === true || subsTimers[id] !== undefined;
   }
 
   // The same positional diff as in the modal and the slot: line i edits subtask i.
@@ -719,19 +725,30 @@
     }
   }
 
+  // The list also changes from outside: the quick window edits the same checklist.
+  $effect(() => {
+    void taskStore.tasks;
+    untrack(dropStaleSubsCache);
+  });
+
   async function flushSubs(task: Task) {
     clearTimeout(subsTimers[task.id]);
     delete subsTimers[task.id];
-    if (subsBusy[task.id]) return;
-    const current = parseChecklist(subsText[task.id] ?? "");
-    const orig = task.subtasks;
+    // Typed while the previous write was on its way: it still has to be written.
+    if (subsBusy[task.id]) { scheduleSubsFlush(task); return; }
+    if (subsText[task.id] === undefined) return;
+    const current = parseChecklist(subsText[task.id]);
+    const orig = (taskStore.tasks.find(t => t.id === task.id) ?? task).subtasks;
     const same =
       current.length === orig.length &&
       current.every((c, i) => c.title === orig[i].title && c.done === orig[i].done);
-    if (same) return;
+    if (same) { delete subsFailed[task.id]; return; }
     subsBusy[task.id] = true;
     try {
-      await taskStore.guarded(async () => { await api.saveSubtasks(task.id, current); });
+      const ok = await taskStore.guarded(async () => { await api.saveSubtasks(task.id, current); });
+      subsFailed[task.id] = !ok;
+      // Reloading would clear the error, and the text is still here to be saved.
+      if (!ok) return;
       await taskStore.load();
     } finally {
       subsBusy[task.id] = false;
@@ -1398,7 +1415,7 @@
 
 {#if showProjects}
   <div role="presentation" class="overlay backdrop"
-    onclick={(e) => { if (e.target === e.currentTarget) closeDialog(); }}>
+    use:backdropClose={closeDialog}>
     <div class="modal dialog" role="dialog" aria-modal="true" aria-labelledby="projects-title">
       <div class="dialog-head">
         <h2 class="dialog-title" id="projects-title">{t("Проекты")}</h2>
@@ -1501,7 +1518,7 @@
 
 {#if showSmartListModal}
   <div role="presentation" class="overlay backdrop"
-    onclick={(e) => { if (e.target === e.currentTarget) closeDialog(); }}>
+    use:backdropClose={closeDialog}>
     <div class="modal dialog" role="dialog" aria-modal="true" aria-labelledby="smart-title">
       <div class="dialog-head">
         <h2 class="dialog-title" id="smart-title">{t("Новый умный список")}</h2>

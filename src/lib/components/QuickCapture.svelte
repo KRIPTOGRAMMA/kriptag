@@ -176,13 +176,17 @@
     const un = listen<string>("quick-mode", (e) => {
       void loadSettings();
       void categoryStore.load();
+      // The speech model may have been downloaded since the window was created.
+      void voice.ensureChecked();
       void applyMode(e.payload);
     });
     // The backend changes the collapsed state on its own: showing the window
     // always expands it, so a window left as a tab opens full on the next
     // hotkey. Without this the icon would still say "expand" over a full window.
+    // Closed by the window manager rather than by a key of ours.
+    const unHidden = listen("quick-hidden", () => { void voice.cancel(); });
     const unTab = listen<boolean>("quick-tab", (e) => { collapsed = e.payload; });
-    return () => { un.then((f) => f()); unTab.then((f) => f()); };
+    return () => { un.then((f) => f()); unTab.then((f) => f()); unHidden.then((f) => f()); };
   });
 
   function reset() {
@@ -194,6 +198,12 @@
     // and a pinned item is not a draft — it lives in the DB and survives the window
     // closing.
     saved = false;
+  }
+
+  // The window goes away with its fields, so a dictation into them ends here.
+  async function hideWindow() {
+    await voice.cancel();
+    await getCurrentWindow().hide();
   }
 
   async function createTask() {
@@ -211,7 +221,7 @@
       // of this one is description — running it through parseComposer silently ate
       // the first line.
       const { text, subtasks } = splitSubtaskLines(description);
-      const created = await api.createTask({
+      await api.createTask({
         title: title.trim(),
         description: text.trim() || null,
         status: "Todo",
@@ -220,12 +230,10 @@
         deadline: null,
         tags: [],
         recurrence: "None",
+        subtasks: subtasks.map((title) => ({ title, done: false })),
       });
-      for (const sub of subtasks) {
-        await api.addSubtask(created.id, sub);
-      }
       await emit("task-created");
-      await getCurrentWindow().hide();
+      await hideWindow();
       reset();
     } catch (e) {
       errorMsg = typeof e === "string" ? e : (e as Error)?.message ?? t("Не удалось создать задачу");
@@ -243,7 +251,7 @@
         content: noteContent,
       });
       await emit("note-created");
-      await getCurrentWindow().hide();
+      await hideWindow();
       reset();
     } catch (e) {
       errorMsg = typeof e === "string" ? e : (e as Error)?.message ?? t("Не удалось создать заметку");
@@ -305,6 +313,7 @@
   // restarts on every change, so a finished string reaches the DB rather than one
   // letter per subtask.
   function scheduleSubsFlush() {
+    closeRefused = false;
     if (subsTimer) clearTimeout(subsTimer);
     subsTimer = setTimeout(() => { subsTimer = null; flushSubs(); }, SUBS_DEBOUNCE_MS);
   }
@@ -328,10 +337,14 @@
     if (same) return true;
     errorMsg = null;
     try {
-      const saved = await api.saveSubtasks(pinned.id, current);
-      // The ticks as written, not as returned: finishing a repeat clears them, and the
-      // next flush would take that for the user's own edit and tick everything again.
-      subs = saved.map((s, i) => ({ ...s, done: current[i]?.done ?? s.done }));
+      subs = await api.saveSubtasks(pinned.id, current);
+      // Finishing a repeat clears the ticks for the next run. The field has to follow,
+      // or the next edit would send the old ticks again and finish that run too. What
+      // was typed or ticked while the request was on its way stays.
+      if (subs.some((s, i) => s.done !== current[i]?.done)) {
+        subsText = formatChecklist(parseChecklist(subsText).map((line, i) =>
+          line.done === current[i]?.done ? { ...line, done: subs[i]?.done ?? line.done } : line));
+      }
       await emit("task-updated");
       return true;
     } catch (e) {
@@ -346,12 +359,19 @@
     else createNote();
   }
 
+  // A checklist that could not be saved keeps the window open once, with the error in
+  // it. Closing again right away gives it up: the task may be gone for good.
+  let closeRefused = false;
   async function cancel() {
     // A deferred checklist edit is flushed BEFORE hiding the window: Escape is the
     // normal way to close the slot here, and what was typed must not be lost to it.
     if (saveRun) await saveRun;
-    await flushSubs();
-    await getCurrentWindow().hide();
+    if (!(await flushSubs()) && !closeRefused) {
+      closeRefused = true;
+      return;
+    }
+    closeRefused = false;
+    await hideWindow();
     // Escape discards an unsaved title or text. Put back here, or the next hotkey
     // would take the leftover for an edit to save.
     pinnedTitle = pinned?.title ?? "";
@@ -427,6 +447,9 @@
       return;
     }
     if (e.key === "Escape") { cancel(); return; }
+    // Enter on a button presses it, and a control that has already used the key (an
+    // open list, the checklist) keeps it.
+    if (e.key === "Enter" && (e.defaultPrevented || (e.target as HTMLElement).closest?.("button"))) return;
     // Shift+Enter starts a subtask line — creation of a task only. A note has no
     // subtasks, and in the pinned slot the checklist is a field of its own with its
     // own editor, so the combination belongs to that editor there.
@@ -588,6 +611,7 @@
               bind:value={subsText}
               placeholder={t("Подзадача на строку (Enter — ещё строка)")}
               onchange={scheduleSubsFlush}
+              onSubmit={submit}
             />
           </div>
         {/if}

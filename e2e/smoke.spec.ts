@@ -1271,7 +1271,8 @@ test("технический префикс ошибки переводится,
   await page.getByPlaceholder(/Task title|Название задачи/).fill("упадёт");
   await page.getByRole("button", { name: /^(Create|Создать)$/ }).click();
 
-  const banner = page.locator(".banner");
+  // Окно остаётся открытым с набранным, и причина видна в нём же.
+  const banner = page.locator(".modal .alert");
   await expect(banner).toContainText("Database error");
   // детали от sqlx не переводятся и не теряются
   await expect(banner).toContainText("no such table: tasks");
@@ -1294,7 +1295,7 @@ test("доменная ошибка не расчленяется по двое�
   await page.getByPlaceholder(/Task title|Название задачи/).fill("вторая");
   await page.getByRole("button", { name: /^(Create|Создать)$/ }).click();
 
-  await expect(page.locator(".banner")).toContainText("Задача не найдена: abc");
+  await expect(page.locator(".modal .alert")).toContainText("Задача не найдена: abc");
 });
 
 // v0.9.69: часовая шкала собирается через pad2 из общего datetime.ts. Юнит-тесты
@@ -8106,7 +8107,7 @@ test("ошибка задач показана один раз", async ({ page }
   await page.getByRole("button", { name: "+ Новая", exact: true }).click();
   await page.getByPlaceholder("Название задачи").fill("задача");
   await page.getByRole("button", { name: "Создать", exact: true }).click();
-  await expect(page.locator(".banner")).toBeVisible();
+  await expect(page.locator(".modal .alert")).toBeVisible();
   await expect(page.getByText("database is locked")).toHaveCount(1);
 });
 
@@ -8367,4 +8368,313 @@ test("заметка: «Отложить» на уведомлении не от
   await tag.press("Enter");
   await expect.poll(() => patches.evaluate((p) => p.some((x: any) => x.tags))).toBe(true);
   expect(await patches.evaluate((p) => p.some((x: any) => "reminder_at" in x))).toBe(false);
+});
+
+// --- Ревью src/lib: набранное не теряется, лишнее не создаётся ---
+
+const mockDb = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("__mock_db")!));
+const failNext = (page: Page, cmd: string, msg = "Ошибка базы данных: database is locked") =>
+  page.evaluate((f) => { (window as any).__mockFailNext = f; }, { cmd, msg });
+
+function taskSeed(over: object = {}, subs: [string, boolean][] = []) {
+  const at = new Date().toISOString();
+  return {
+    id: "t1", title: "Отчёт", description: "", status: "Todo", priority: "Medium",
+    category: "Work", deadline: null, tags: [], recurrence: "None", hidden: false, sort_order: 1,
+    subtasks: subs.map(([title, done], i) => ({ id: `s${i}`, task_id: "t1", title, done, position: i })),
+    created_at: at, updated_at: at, ...over,
+  };
+}
+
+async function openQuick(page: Page, db: object) {
+  await seedDb(page, { tasks: [], notes: [], projects: [], ...db });
+  await withMock(page);
+  await page.goto("/quick-window.html");
+}
+const slotDb = (task: object) => ({ tasks: [task], quickMode: "pinned", pinnedKind: "task", pinnedId: "t1" });
+
+async function openNewTask(page: Page) {
+  await withMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "+ Новая", exact: true }).click();
+  return page.locator(".modal");
+}
+
+async function openNewNote(page: Page, text: string, db: object = {}) {
+  await seedDb(page, { tasks: [], notes: [], settings: { onboarding_complete: true }, ...db });
+  await withMock(page);
+  await page.goto("/");
+  await page.locator(".nav").getByRole("button", { name: "Заметки" }).click();
+  await page.getByRole("button", { name: "Новая заметка", exact: true }).click();
+  await fillNoteEditor(page, text);
+}
+const savedNote = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("__mock_db")!).notes[0]?.content);
+
+test("модалка задачи: неудачное сохранение оставляет окно с правками", async ({ page }) => {
+  await seedDb(page, { tasks: [taskSeed()], notes: [], settings: { onboarding_complete: true } });
+  await withMock(page);
+  await page.goto("/");
+  await taskByTitle(page, "Отчёт").locator(".task-main").dblclick();
+  const modal = page.locator(".modal");
+  await modal.getByPlaceholder("Название задачи").fill("Отчёт за год");
+  await failNext(page, "update_task");
+  await modal.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(modal.locator(".alert")).toContainText("database is locked");
+  await expect(modal.getByPlaceholder("Название задачи")).toHaveValue("Отчёт за год");
+  await modal.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(modal).toHaveCount(0);
+  expect((await mockDb(page)).tasks[0].title).toBe("Отчёт за год");
+});
+
+test("модалка задачи: пустой интервал повтора не уходит в базу", async ({ page }) => {
+  const modal = await openNewTask(page);
+  await modal.getByPlaceholder("Название задачи").fill("полив");
+  await pickOption(page, modal, "Повтор", /интервал/i);
+  await modal.locator("input[type=number]").fill("");
+  await modal.getByRole("button", { name: "Создать", exact: true }).click();
+  await expect(modal.locator(".alert")).toContainText("Укажите интервал");
+});
+
+test("модалка задачи: двойной Ctrl+Enter создаёт одну задачу, и он работает из чек-листа", async ({ page }) => {
+  const modal = await openNewTask(page);
+  await modal.getByPlaceholder("Название задачи").fill("одна");
+  await modal.locator(".checklist-editor .cm-content").click();
+  await page.keyboard.type("пункт");
+  await page.evaluate(() => { (window as any).__mockDelay = { cmd: "create_task", ms: 200 }; });
+  await page.keyboard.press("Control+Enter");
+  await page.keyboard.press("Control+Enter");
+  await expect(modal).toHaveCount(0);
+  const { tasks } = await mockDb(page);
+  expect(tasks.map((t: any) => [t.title, t.subtasks.map((s: any) => s.title)])).toEqual([["одна", ["пункт"]]]);
+});
+
+test("модалка задачи: выделение мышью за край окна его не закрывает, клик по фону закрывает", async ({ page }) => {
+  const modal = await openNewTask(page);
+  const input = modal.getByPlaceholder("Название задачи");
+  await input.fill("длинное название");
+  const box = (await input.boundingBox())!;
+  await page.mouse.move(box.x + 60, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(5, box.y + box.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await expect(input).toHaveValue("длинное название");
+  await page.mouse.click(5, 300);
+  await expect(modal).toHaveCount(0);
+});
+
+test("список задач: несохранённый чек-лист остаётся на экране вместе с ошибкой", async ({ page }) => {
+  await seedDb(page, { tasks: [taskSeed({}, [["раз", false]])], notes: [], settings: { onboarding_complete: true } });
+  await withMock(page);
+  await page.goto("/");
+  const editor = page.locator(".task-sub-panel .cm-content");
+  await editor.click();
+  await page.keyboard.press("Control+End");
+  await failNext(page, "save_subtasks");
+  await page.keyboard.type("!");
+  await expect(page.locator(".banner")).toContainText("database is locked");
+  await expect(editor).toHaveText("раз!");
+  await page.keyboard.type("?");
+  await expect.poll(async () => (await mockDb(page)).tasks[0].subtasks[0].title).toBe("раз!?");
+  await expect(page.locator(".banner")).toHaveCount(0);
+});
+
+test("правка слота в быстром окне видна в главном", async ({ page }) => {
+  await seedDb(page, { tasks: [taskSeed()], notes: [], settings: { onboarding_complete: true } });
+  await withMock(page);
+  await page.goto("/");
+  await expect(taskByTitle(page, "Отчёт")).toBeVisible();
+  await page.evaluate(async () => {
+    await (window as any).__TAURI_INTERNALS__.invoke("update_task", { id: "t1", patch: { title: "Сводка" } });
+    (window as any).__mockEmit("task-updated", null);
+  });
+  await expect(taskByTitle(page, "Сводка")).toBeVisible();
+});
+
+test("чек-лист: Home и печать не задевают скрытую разметку", async ({ page }) => {
+  const modal = await openNewTask(page);
+  await modal.getByPlaceholder("Название задачи").fill("разметка");
+  await modal.locator(".checklist-editor .cm-content").click();
+  await page.keyboard.type("aaa");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("foo");
+  await page.keyboard.press("Home");
+  await page.keyboard.type("X");
+  await expect(modal.locator(".cm-line")).toHaveText(["aaa", "Xfoo"]);
+  // Влево от начала текста — в конец строки выше, а не на месте.
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.type("1");
+  await expect(modal.locator(".cm-line")).toHaveText(["aaa1", "Xfoo"]);
+  // Delete в конце строки и Backspace в начале следующей склеивают текст без скобок.
+  await page.keyboard.press("Delete");
+  await expect(modal.locator(".cm-line")).toHaveText(["aaa1Xfoo"]);
+  await page.keyboard.press("Enter");
+  await expect(modal.locator(".cm-line")).toHaveText(["aaa1", "Xfoo"]);
+  await page.keyboard.press("Backspace");
+  await expect(modal.locator(".cm-line")).toHaveText(["aaa1Xfoo"]);
+  await modal.getByRole("button", { name: "Создать", exact: true }).click();
+  await expect(modal).toHaveCount(0);
+  expect((await mockDb(page)).tasks[0].subtasks.map((s: any) => s.title)).toEqual(["aaa1Xfoo"]);
+});
+
+test("чек-лист: галочка пустой строки не отмечает соседнюю", async ({ page }) => {
+  await openQuick(page, slotDb(taskSeed({}, [["aaa", false], ["foo", false]])));
+  await page.locator(".checklist-editor .cm-line").first().click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  const boxes = page.locator(".checklist-editor .cm-sub-checkbox");
+  await expect(boxes).toHaveCount(3);
+  await boxes.nth(1).click({ force: true });
+  await expect(page.locator(".checklist-editor .cm-sub-done")).toHaveCount(0);
+  await expect(boxes.nth(1)).not.toBeChecked();
+});
+
+test("быстрый слот: закрытый повтор снимает галочки и не закрывается второй раз", async ({ page }) => {
+  const deadline = new Date(Date.now() + 3600_000).toISOString();
+  await openQuick(page, slotDb(taskSeed({ recurrence: "Daily", deadline }, [["раз", true], ["два", false]])));
+  const boxes = page.locator(".checklist-editor .cm-sub-checkbox");
+  await boxes.nth(1).click();
+  await expect(page.locator(".checklist-editor .cm-sub-done")).toHaveCount(2);
+  await expect(page.locator(".checklist-editor .cm-sub-done")).toHaveCount(0);
+  const moved = (await mockDb(page)).tasks[0].deadline;
+  expect(moved).not.toBe(deadline);
+  await page.locator(".checklist-editor .cm-line").first().click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("!");
+  await expect.poll(async () => (await mockDb(page)).tasks[0].subtasks.map((s: any) => [s.title, s.done]))
+    .toEqual([["раз!", false], ["два", false]]);
+  expect((await mockDb(page)).tasks[0].deadline).toBe(moved);
+});
+
+test("быстрый слот: Escape не закрывает окно, пока чек-лист не сохранён, второй раз закрывает", async ({ page }) => {
+  await openQuick(page, slotDb(taskSeed({}, [["a", false]])));
+  const editor = page.locator(".checklist-editor .cm-content");
+  await editor.click();
+  await page.keyboard.press("Control+End");
+  await failNext(page, "save_subtasks");
+  await page.keyboard.type("bcd");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".error")).toBeVisible();
+  await expect(editor).toHaveText("abcd");
+  await failNext(page, "save_subtasks");
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveText("a");
+});
+
+test("быстрое окно: Enter на списке и на кнопке не создаёт задачу", async ({ page }) => {
+  await openQuick(page, { quickMode: "task" });
+  await page.locator(".lead-input").fill("с приоритетом");
+  await page.getByRole("button", { name: "Приоритет" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("listbox")).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Закрыть" }).focus();
+  await page.keyboard.press("Enter");
+  expect((await mockDb(page)).tasks).toEqual([]);
+});
+
+test("быстрое окно: закрытие выключает микрофон, а модель речи находится без перезапуска", async ({ page }) => {
+  await openQuick(page, { quickMode: "note" });
+  await expect(page.locator(".lead-input")).toBeVisible();
+  await expect(page.locator(".voice-btn")).toHaveCount(0);
+  // Модель скачали, пока окно было скрыто.
+  await page.evaluate(() => {
+    const db = JSON.parse(localStorage.getItem("__mock_db")!);
+    localStorage.setItem("__mock_db", JSON.stringify({ ...db, voiceAvailable: true }));
+    const w = window as any;
+    const invoke = w.__TAURI_INTERNALS__.invoke;
+    w.__calls = [];
+    w.__TAURI_INTERNALS__.invoke = (cmd: string, args: any) => {
+      if (cmd.includes("voice")) w.__calls.push(cmd);
+      return cmd === "voice_available" ? Promise.resolve(true)
+        : cmd === "start_voice_recording" ? Promise.resolve() : invoke(cmd, args);
+    };
+    w.__mockEmit("quick-mode", "note");
+  });
+  const mic = page.locator(".voice-btn");
+  await mic.click();
+  await expect(mic).toHaveClass(/recording/);
+  await page.keyboard.press("Escape");
+  await expect(mic).not.toHaveClass(/recording/);
+  expect(await page.evaluate(() => (window as any).__calls)).toContain("cancel_voice_recording");
+});
+
+test("палитра: пока поиск идёт, Enter не запускает команду прежнего запроса", async ({ page }) => {
+  await seedDb(page, { tasks: [taskSeed({ title: "Квартальный отчёт" })], notes: [], settings: { onboarding_complete: true } });
+  await withMock(page);
+  await page.goto("/");
+  await expect(taskByTitle(page, "Квартальный отчёт")).toBeVisible();
+  await page.keyboard.press("Control+k");
+  const input = page.locator(".search-input");
+  await page.evaluate(() => { (window as any).__mockDelay = { cmd: "search_tasks_snippet", ms: 300 }; });
+  await input.fill("Квартальный");
+  await page.keyboard.press("Enter");
+  await expect(input).toBeVisible();
+  await expect(page.locator(".result")).toHaveCount(1);
+  await page.evaluate(() => { (window as any).__mockDelay = null; });
+  await failNext(page, "search_tasks_snippet");
+  await input.fill("Кварта");
+  await expect(page.locator(".panel .alert")).toContainText("database is locked");
+});
+
+test("загрузка модели видна после возврата в Настройки и заканчивается по событию", async ({ page }) => {
+  await seedDb(page, {
+    tasks: [], notes: [], settings: { onboarding_complete: true, ai_provider: "local" },
+    models: { llm: { exists: false, size_bytes: 0, installed_url: null, downloading_pct: 40 } },
+  });
+  await withMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Настройки" }).click();
+  await page.getByRole("tab", { name: "ИИ", exact: true }).click();
+  const picker = page.locator(".model-picker").filter({ hasText: "Qwen2.5" });
+  await expect(picker.locator(".progress-label")).toContainText("40%");
+  await expect(picker.getByRole("button", { name: "Скачать модель" })).toHaveCount(0);
+  await page.evaluate(async () => {
+    const w = window as any;
+    await w.__TAURI_INTERNALS__.invoke("download_model", { url: "https://example.com/qwen2.5-0.5b.gguf", kind: "llm" });
+    w.__mockEmit("model-download-finished", { kind: "llm", error: null });
+  });
+  await expect(picker.getByText(/Модель загружена/)).toBeVisible();
+});
+
+test("редактор: решётка без пробела — не заголовок и не ломает редактор", async ({ page }) => {
+  const errors: string[] = [];
+  // Отписку от событий мок не умеет и ругается на неё на каждом экране.
+  page.on("pageerror", (e) => { if (!String(e).includes("unregisterListener")) errors.push(String(e)); });
+  await openNewNote(page, "#\n#tag x\n# Заголовок\n```\n# comment\n```");
+  const lines = page.locator(".cm-content .cm-line");
+  await expect(lines.filter({ hasText: /^#tag x$/ })).toHaveCount(1);
+  await expect(lines.filter({ hasText: /^# comment$/ })).toHaveCount(1);
+  await expect(page.locator(".cm-h1").filter({ hasText: /^Заголовок$/ })).toHaveCount(1);
+  expect(errors).toEqual([]);
+});
+
+test("таблица: ячейку можно править после захода без правок, черта не ломает столбцы", async ({ page }) => {
+  await openNewNote(page, "| a | b |\n| --- | --- |\n| x\\|y | 2 |\n\n");
+  const cell = page.locator(".cm-table td").first();
+  await expect(cell).toHaveText("x|y");
+  await cell.click();
+  await page.keyboard.press("Tab");
+  await expect(page.locator(".cm-table td").nth(1)).toBeFocused();
+  await cell.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("z");
+  await page.keyboard.press("Tab");
+  await expect(page.locator(".cm-table td")).toHaveText(["x|yz", "2"]);
+  await expect.poll(() => savedNote(page)).toContain("| x\\|yz | 2");
+});
+
+test("вики-ссылка: подсказка после кнопки не оставляет лишних скобок", async ({ page }) => {
+  const at = new Date().toISOString();
+  await openNewNote(page, "", { notes: [{
+    id: "n1", title: "Alpha", content: "", tags: [], linked_task_id: null, project_id: null,
+    pinned: false, created_at: at, updated_at: at,
+  }] });
+  await page.keyboard.press("Control+Shift+k");
+  await page.keyboard.type("Al");
+  await page.locator(".cm-tooltip-autocomplete li", { hasText: "Alpha" }).click();
+  await page.keyboard.type("!");
+  await expect.poll(() => mockDb(page).then((d) => d.notes.map((n: any) => n.content).join("")))
+    .toMatch(/\[\[Alpha\]\]!(?!\])/);
 });

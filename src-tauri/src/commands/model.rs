@@ -182,6 +182,47 @@ pub struct ModelStatus {
     /// downloaded through this app. `exists` alone cannot answer it: the file has
     /// a fixed name and carries no identity.
     pub installed_url: Option<String>,
+    /// Percent done while this kind is being downloaded. The picker leaves the screen
+    /// with its section and the download goes on without it.
+    pub downloading_pct: Option<u8>,
+}
+
+/// How far each kind's download has got: [llm, whisper], None when there is none.
+static DOWNLOADS: std::sync::Mutex<[Option<u8>; 2]> = std::sync::Mutex::new([None, None]);
+
+fn downloads() -> std::sync::MutexGuard<'static, [Option<u8>; 2]> {
+    DOWNLOADS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The one download of its kind. Two at once wrote into the same .part file, and the
+/// mixture passed the check of the first four bytes.
+struct Download(ModelKind);
+
+impl Download {
+    fn start(kind: ModelKind) -> Result<Self, String> {
+        let mut all = downloads();
+        if all[kind as usize].is_some() {
+            return Err("Модель уже скачивается. Дождитесь окончания.".into());
+        }
+        all[kind as usize] = Some(0);
+        Ok(Self(kind))
+    }
+
+    fn progress(&self, pct: u8) {
+        downloads()[self.0 as usize] = Some(pct);
+    }
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        downloads()[self.0 as usize] = None;
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct DownloadFinished {
+    kind: ModelKind,
+    error: Option<String>,
 }
 
 // Also the working directory whisper is run from, so that the model and the
@@ -240,7 +281,8 @@ pub async fn model_status(app: AppHandle, kind: Option<ModelKind>) -> Result<Mod
         None
     };
 
-    Ok(ModelStatus { exists, size_bytes, installed_url })
+    let downloading_pct = downloads()[kind as usize];
+    Ok(ModelStatus { exists, size_bytes, installed_url, downloading_pct })
 }
 
 // By the first four bytes: "GGUF" for a chat model, and for whisper the ggml magic
@@ -258,14 +300,24 @@ fn looks_like_model(path: &std::path::Path, kind: ModelKind) -> bool {
 #[tauri::command]
 pub async fn download_model(app: AppHandle, url: String, kind: Option<ModelKind>) -> Result<(), String> {
     let kind = kind.unwrap_or(ModelKind::Llm);
-    let dir = models_dir(&app)?;
+    let download = Download::start(kind)?;
+    let result = download_file(&app, &url, kind, &download).await;
+    drop(download);
+    // For a picker opened while the download was running: the answer to this command
+    // goes to the one that started it, which may be gone.
+    let _ = app.emit("model-download-finished", DownloadFinished { kind, error: result.clone().err() });
+    result
+}
+
+async fn download_file(app: &AppHandle, url: &str, kind: ModelKind, download: &Download) -> Result<(), String> {
+    let dir = models_dir(app)?;
     let final_path = dir.join(kind.file_name());
     // Download into .part and rename only once complete, so an interrupted
     // download does not look like a ready model.
     let part_path = dir.join(format!("{}.part", kind.file_name()));
 
     let mut resp = reqwest::Client::new()
-        .get(&url)
+        .get(url)
         .send()
         .await
         .map_err(|e| e.to_string())?;
@@ -287,6 +339,7 @@ pub async fn download_model(app: AppHandle, url: String, kind: Option<ModelKind>
         let pct = if total > 0 { ((downloaded * 100) / total).min(100) as u8 } else { 0 };
         if pct != last_pct {
             last_pct = pct;
+            download.progress(pct);
             let _ = app.emit("model-download-progress", DownloadProgress { downloaded, total, pct, kind });
         }
     }
@@ -304,7 +357,7 @@ pub async fn download_model(app: AppHandle, url: String, kind: Option<ModelKind>
     // It would go on answering with the old model, and on Windows it also keeps the
     // file open, which makes replacing it fail. Held until the new file is in place.
     let _held = match kind {
-        ModelKind::Llm => Some(crate::ai::sidecar::stop_and_hold(&app).await),
+        ModelKind::Llm => Some(crate::ai::sidecar::stop_and_hold(app).await),
         ModelKind::Whisper => None,
     };
     let mut renamed = std::fs::rename(&part_path, &final_path);
@@ -327,7 +380,7 @@ pub async fn download_model(app: AppHandle, url: String, kind: Option<ModelKind>
     // custom url has no id at all, and matching by url covers both cases.
     if let Some(pool) = app.try_state::<sqlx::SqlitePool>() {
         let _ = crate::commands::settings::set_setting(
-            pool.inner(), kind.installed_setting_key(), &url,
+            pool.inner(), kind.installed_setting_key(), url,
         ).await;
     }
 
@@ -339,6 +392,18 @@ pub async fn download_model(app: AppHandle, url: String, kind: Option<ModelKind>
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn one_download_of_a_kind_at_a_time() {
+        let first = Download::start(ModelKind::Llm).unwrap();
+        assert!(Download::start(ModelKind::Llm).is_err());
+        assert!(Download::start(ModelKind::Whisper).is_ok(), "другой вид качать можно");
+        first.progress(40);
+        assert_eq!(downloads()[ModelKind::Llm as usize], Some(40));
+        drop(first);
+        assert_eq!(downloads()[ModelKind::Llm as usize], None);
+        assert!(Download::start(ModelKind::Llm).is_ok());
+    }
 
     #[test]
     fn a_web_page_is_not_a_model() {
