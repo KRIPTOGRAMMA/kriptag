@@ -49,6 +49,29 @@ fn pick_free_port() -> u16 {
         .port()
 }
 
+/// Stops the server; the next request starts it again, with whatever model is there.
+pub fn stop(app: &AppHandle) {
+    if let Some(state) = app.try_state::<SharedSidecar>() {
+        let child = {
+            let mut s = state.lock().unwrap();
+            std::mem::replace(&mut *s, SidecarState::new()).child
+        };
+        if let Some(child) = child {
+            let _ = child.kill();
+        }
+    }
+}
+
+/// Forgets a server that is gone. By port, so that a late message from an old process
+/// does not wipe out the one started after it.
+fn forget(state: &SharedSidecar, port: u16) -> Option<CommandChild> {
+    let mut s = state.lock().unwrap();
+    if s.port != port {
+        return None;
+    }
+    std::mem::replace(&mut *s, SidecarState::new()).child
+}
+
 pub async fn ensure_running(app: &AppHandle, state: &SharedSidecar) -> Result<u16, String> {
     // If already ready, return port immediately.
     let (already_ready, already_started, existing_port) = {
@@ -60,7 +83,7 @@ pub async fn ensure_running(app: &AppHandle, state: &SharedSidecar) -> Result<u1
         return Ok(existing_port);
     }
     if already_started {
-        return wait_for_ready(existing_port).await.map(|_| existing_port);
+        return wait_for_ready(state, existing_port).await.map(|_| existing_port);
     }
 
     // Taken from ModelKind rather than spelled out, because this name is passed
@@ -150,6 +173,17 @@ pub async fn ensure_running(app: &AppHandle, state: &SharedSidecar) -> Result<u1
     // long-running server. The tail is what a failure needs.
     let log: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
     let log_writer = log.clone();
+
+    // Before the reader starts: a process that dies at once must find its own port here
+    // to be forgotten by it.
+    {
+        let mut s = state.lock().unwrap();
+        s.child = Some(child);
+        s.port = port;
+        s.ready = false;
+    }
+
+    let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
         while let Some(event) = events.recv().await {
             let line = match event {
@@ -158,6 +192,7 @@ pub async fn ensure_running(app: &AppHandle, state: &SharedSidecar) -> Result<u1
                 }
                 CommandEvent::Error(e) => format!("error: {e}"),
                 CommandEvent::Terminated(payload) => {
+                    forget(&app_handle.state::<SharedSidecar>(), port);
                     format!("terminated: code={:?}", payload.code)
                 }
                 _ => continue,
@@ -173,14 +208,11 @@ pub async fn ensure_running(app: &AppHandle, state: &SharedSidecar) -> Result<u1
         }
     });
 
-    {
-        let mut s = state.lock().unwrap();
-        s.child = Some(child);
-        s.port = port;
-        s.ready = false;
-    }
-
-    if let Err(e) = wait_for_ready(port).await {
+    if let Err(e) = wait_for_ready(state, port).await {
+        // Otherwise every later request would wait for the same dead port.
+        if let Some(child) = forget(state, port) {
+            let _ = child.kill();
+        }
         // The tail goes into the message the user actually sees. Without it the
         // error names a symptom and hides the cause.
         let tail = log.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
@@ -193,7 +225,9 @@ pub async fn ensure_running(app: &AppHandle, state: &SharedSidecar) -> Result<u1
 
     {
         let mut s = state.lock().unwrap();
-        s.ready = true;
+        if s.port == port {
+            s.ready = true;
+        }
     }
 
     Ok(port)
@@ -211,7 +245,7 @@ const STARTUP_BUDGET: std::time::Duration = std::time::Duration::from_secs(300);
 /// How many trailing lines of llamafile's own output are kept for diagnosis.
 const SIDECAR_LOG_LINES: usize = 40;
 
-async fn wait_for_ready(port: u16) -> Result<(), String> {
+async fn wait_for_ready(state: &SharedSidecar, port: u16) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{}/v1/models", port);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(2))
@@ -224,6 +258,9 @@ async fn wait_for_ready(port: u16) -> Result<(), String> {
     // seconds depending on whether the port refused instantly or hung.
     let deadline = std::time::Instant::now() + STARTUP_BUDGET;
     while std::time::Instant::now() < deadline {
+        if state.lock().unwrap().port != port {
+            return Err("llamafile завершился, не успев запуститься".into());
+        }
         if let Ok(r) = client.get(&url).send().await {
             if r.status().is_success() {
                 return Ok(());
@@ -239,7 +276,17 @@ async fn wait_for_ready(port: u16) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SIDECAR, STARTUP_BUDGET};
+    use super::{forget, SharedSidecar, SidecarState, SIDECAR, STARTUP_BUDGET};
+
+    #[test]
+    fn a_dead_server_is_forgotten_but_not_its_successor() {
+        let state: SharedSidecar = std::sync::Mutex::new(SidecarState { child: None, port: 5001, ready: true });
+        forget(&state, 4000);
+        assert!(state.lock().unwrap().ready, "весть о старом процессе сбросила новый");
+        forget(&state, 5001);
+        let s = state.lock().unwrap();
+        assert!(!s.ready && s.port == 0, "мёртвый сервер всё ещё числится запущенным");
+    }
 
     // Guards EVERY sidecar call in the project, not just this file's.
     //

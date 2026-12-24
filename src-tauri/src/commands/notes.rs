@@ -434,9 +434,15 @@ pub async fn rename_note_links_impl(pool: &SqlitePool, old_title: String, new_ti
         return Ok(0);
     }
 
-    let rows = sqlx::query("SELECT id, content FROM notes WHERE deleted_at IS NULL")
+    let rows = sqlx::query("SELECT id, title, content FROM notes WHERE deleted_at IS NULL")
         .fetch_all(pool)
         .await?;
+
+    // Another note still answers to the old title, so the links are (also) its own.
+    let old_lower = old_title.to_lowercase();
+    if rows.iter().any(|r| r.get::<String, _>("title").trim().to_lowercase() == old_lower) {
+        return Ok(0);
+    }
 
     let mut updated = 0i64;
     let now = Utc::now().to_rfc3339();
@@ -469,16 +475,26 @@ pub async fn rename_note_links_impl(pool: &SqlitePool, old_title: String, new_ti
 /// different places in this file, and a sixth added later would silently drop
 /// out of the stemmed index if each write path had to remember to sync. Marking
 /// is done by the database, so no write path can slip past it.
+///
+/// One write transaction, taken before the marks are read: a note saved or another
+/// search started meanwhile waits, so no mark is cleared for text that was not read
+/// and no row is inserted twice.
 pub async fn reindex_stemmed_notes(pool: &SqlitePool) -> AppResult<u64> {
+    // The usual case, and it must not cost a write lock on every search.
+    let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notes_stem_dirty").fetch_one(pool).await?;
+    if pending == 0 {
+        return Ok(0);
+    }
+
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let dirty = sqlx::query(
         "SELECT n.rowid AS rid, n.title, n.content, n.tags
          FROM notes_stem_dirty d
          INNER JOIN notes n ON n.rowid = d.rowid_ref"
     )
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
 
-    let mut done = 0u64;
     for row in &dirty {
         let rid: i64 = row.get("rid");
         let title: String = row.get("title");
@@ -490,7 +506,7 @@ pub async fn reindex_stemmed_notes(pool: &SqlitePool) -> AppResult<u64> {
         // note would keep matching the words it no longer contains.
         sqlx::query("DELETE FROM notes_stem_fts WHERE rowid = ?")
             .bind(rid)
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
 
         sqlx::query("INSERT INTO notes_stem_fts(rowid, title, content, tags) VALUES (?, ?, ?, ?)")
@@ -498,20 +514,16 @@ pub async fn reindex_stemmed_notes(pool: &SqlitePool) -> AppResult<u64> {
             .bind(stem_text(&title))
             .bind(stem_text(&content))
             .bind(stem_text(&tags))
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
-
-        done += 1;
     }
 
-    // Clearing after the loop, not inside it: if stemming fails halfway the rows
-    // stay dirty and the next search retries them. Losing the mark would leave
-    // the note permanently unindexed with nothing to show for it.
-    if done > 0 {
-        sqlx::query("DELETE FROM notes_stem_dirty").execute(pool).await?;
-    }
+    // A failure anywhere above rolls all of it back, marks included, and the next
+    // search tries again.
+    sqlx::query("DELETE FROM notes_stem_dirty").execute(&mut *tx).await?;
+    tx.commit().await?;
 
-    Ok(done)
+    Ok(dirty.len() as u64)
 }
 
 #[tauri::command]
@@ -575,6 +587,55 @@ pub async fn search_notes_impl(pool: &SqlitePool, query: String) -> AppResult<Ve
     }
 
     Ok(notes)
+}
+
+/// Notes that share words with a question, best match first.
+///
+/// search_notes_impl looks for what was typed as one phrase, which is right for a
+/// search box and useless for a sentence: no note holds a whole question word for
+/// word. Here any meaningful word counts, in any form.
+pub async fn notes_matching_any_word(pool: &SqlitePool, question: &str) -> AppResult<Vec<Note>> {
+    let terms: Vec<String> = question
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && !is_stop_word(w))
+        .map(|w| format!("\"{}\"", stem_text(w)))
+        .collect();
+    if terms.is_empty() {
+        return Ok(vec![]);
+    }
+
+    reindex_stemmed_notes(pool).await?;
+
+    let rows = sqlx::query(
+        "SELECT n.id, n.title, n.content, n.tags, n.linked_task_id, n.project_id, n.pinned, n.created_at, n.updated_at, n.reminder_at
+         FROM notes n
+         INNER JOIN notes_stem_fts ON notes_stem_fts.rowid = n.rowid
+         WHERE notes_stem_fts MATCH ?
+           AND n.deleted_at IS NULL
+         ORDER BY rank"
+    )
+    .bind(terms.join(" OR "))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(row_to_note).collect())
+}
+
+/// Words a question is built from rather than about. They occur in every note, so
+/// matching on them would bring back everything.
+fn is_stop_word(word: &str) -> bool {
+    const STOP: &[&str] = &[
+        "а", "без", "бы", "был", "была", "были", "было", "быть", "в", "вам", "вас", "во", "вот", "все", "всё",
+        "вы", "где", "да", "для", "до", "его", "ее", "её", "если", "есть", "еще", "ещё", "же", "за", "и", "из",
+        "или", "им", "их", "к", "как", "какая", "какие", "какой", "какую", "когда", "кто", "куда", "ли", "мне",
+        "мной", "мои", "мой", "моя", "мы", "на", "над", "надо", "нас", "не", "нет", "ни", "но", "нужно", "о",
+        "об", "он", "она", "они", "оно", "от", "по", "под", "почему", "при", "про", "с", "сколько", "со", "так",
+        "там", "то", "тот", "ты", "у", "уже", "чего", "чем", "что", "чтобы", "это", "этот", "я",
+        "a", "about", "am", "an", "and", "are", "as", "at", "be", "by", "can", "did", "do", "does", "for", "from",
+        "had", "has", "have", "how", "i", "if", "in", "is", "it", "me", "my", "of", "on", "or", "should", "so",
+        "that", "the", "there", "this", "to", "was", "we", "were", "what", "when", "where", "which", "who", "why",
+        "will", "with", "you",
+    ];
+    STOP.contains(&word.to_lowercase().as_str())
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -750,14 +811,19 @@ pub async fn export_notes_md_impl(pool: &SqlitePool, dir: &std::path::Path) -> A
     let notes = get_notes_impl(pool).await?;
     std::fs::create_dir_all(dir)?;
 
-    let mut used: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut count = 0usize;
     for note in &notes {
         let base = sanitize_filename(&note.title);
-        let key = base.to_lowercase();
-        let n = used.entry(key).or_insert(0);
-        *n += 1;
-        let filename = if *n == 1 { format!("{base}.md") } else { format!("{base}-{n}.md") };
+        // Checked against the names already given out, not against the titles: a note
+        // may really be called "Plan-2".
+        let mut name = base.clone();
+        let mut n = 1;
+        while !used.insert(name.to_lowercase()) {
+            n += 1;
+            name = format!("{base}-{n}");
+        }
+        let filename = format!("{name}.md");
         std::fs::write(dir.join(&filename), &note.content)?;
         count += 1;
     }
@@ -775,19 +841,29 @@ pub fn export_note_html(path: String, html: String) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub async fn import_notes_md(pool: State<'_, SqlitePool>, dir: String) -> AppResult<usize> {
+pub async fn import_notes_md(pool: State<'_, SqlitePool>, dir: String) -> AppResult<ImportedNotes> {
     import_notes_md_impl(pool.inner(), std::path::Path::new(&dir)).await
 }
 
+#[derive(Debug, Serialize, Clone, Default, PartialEq)]
+pub struct ImportedNotes {
+    pub imported: usize,
+    /// File names that could not be read, e.g. not UTF-8.
+    pub skipped: Vec<String>,
+}
+
+// A file that cannot be read is skipped and named. Stopping at it would leave the
+// earlier ones imported, and the next attempt would import them again.
+//
 // Every *.md in a folder (non-recursively) becomes a new note: title = the
 // filename without its extension, content = the file as is. A clash with an
 // existing title is NOT merged — a separate new note is created. The user can
 // sort duplicates out themselves; a silent merge would be more surprising.
-pub async fn import_notes_md_impl(pool: &SqlitePool, dir: &std::path::Path) -> AppResult<usize> {
+pub async fn import_notes_md_impl(pool: &SqlitePool, dir: &std::path::Path) -> AppResult<ImportedNotes> {
+    let mut result = ImportedNotes::default();
     if !dir.is_dir() {
-        return Ok(0);
+        return Ok(result);
     }
-    let mut count = 0usize;
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
     entries.sort_by_key(|e| e.file_name());
 
@@ -797,7 +873,10 @@ pub async fn import_notes_md_impl(pool: &SqlitePool, dir: &std::path::Path) -> A
             continue;
         }
         let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Без названия").to_string();
-        let content = std::fs::read_to_string(&path)?;
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            result.skipped.push(entry.file_name().to_string_lossy().into_owned());
+            continue;
+        };
         create_note_impl(pool, CreateNote {
             title,
             content,
@@ -805,9 +884,9 @@ pub async fn import_notes_md_impl(pool: &SqlitePool, dir: &std::path::Path) -> A
             linked_task_id: None,
             project_id: None,
         }).await?;
-        count += 1;
+        result.imported += 1;
     }
-    Ok(count)
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -1144,6 +1223,8 @@ mod tests {
             tags: vec![], linked_task_id: None, project_id: None,
         }).await.unwrap();
 
+        sqlx::query("UPDATE notes SET title = 'Идея v2' WHERE id = ?")
+            .bind(&target.id).execute(&pool).await.unwrap();
         let count = rename_note_links_impl(&pool, "Идея".into(), "Идея v2".into()).await.unwrap();
         assert_eq!(count, 2); // referrer1 and referrer2; target and unrelated are not counted
 
@@ -1361,7 +1442,7 @@ mod tests {
 
         let pool2 = test_pool().await;
         let imported = import_notes_md_impl(&pool2, &dir).await.unwrap();
-        assert_eq!(imported, 2);
+        assert_eq!(imported.imported, 2);
         let notes = get_notes_impl(&pool2).await.unwrap();
         assert_eq!(notes.len(), 2);
         assert!(notes.iter().any(|n| n.title == "Первая заметка" && n.content == "текст один"));
@@ -1396,6 +1477,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    async fn titled(pool: &SqlitePool, title: &str, content: &str) -> Note {
+        create_note_impl(pool, CreateNote {
+            title: title.into(), content: content.into(),
+            tags: vec![], linked_task_id: None, project_id: None,
+        }).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn export_does_not_overwrite_a_note_named_like_a_copy() {
+        let pool = test_pool().await;
+        for (title, text) in [("План", "1"), ("План", "2"), ("План-2", "3")] {
+            titled(&pool, title, text).await;
+        }
+        let dir = temp_dir();
+        export_notes_md_impl(&pool, &dir).await.unwrap();
+        let mut texts: Vec<String> = std::fs::read_dir(&dir).unwrap()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        texts.sort();
+        assert_eq!(texts, ["1", "2", "3"], "одна заметка затёрла другую");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_file_does_not_stop_the_import() {
+        let pool = test_pool().await;
+        let dir = temp_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("а.md"), "текст").unwrap();
+        std::fs::write(dir.join("б.md"), [0xff, 0xfe, 0x00]).unwrap();
+        std::fs::write(dir.join("в.md"), "текст").unwrap();
+        let got = import_notes_md_impl(&pool, &dir).await.unwrap();
+        assert_eq!(got, ImportedNotes { imported: 2, skipped: vec!["б.md".into()] });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn links_of_a_namesake_are_left_alone() {
+        let pool = test_pool().await;
+        titled(&pool, "План", "").await;
+        let link = titled(&pool, "ссылка", "[[План]]").await;
+        // The other "План" has just become "План Б".
+        titled(&pool, "План Б", "").await;
+        assert_eq!(rename_note_links_impl(&pool, "План".into(), "План Б".into()).await.unwrap(), 0);
+        let content: String = sqlx::query_scalar("SELECT content FROM notes WHERE id = ?")
+            .bind(&link.id).fetch_one(&pool).await.unwrap();
+        assert_eq!(content, "[[План]]");
+    }
+
     #[tokio::test]
     async fn import_ignores_non_md_files() {
         let pool = test_pool().await;
@@ -1405,7 +1535,7 @@ mod tests {
         std::fs::write(dir.join("картинка.png"), "не текст").unwrap();
 
         let imported = import_notes_md_impl(&pool, &dir).await.unwrap();
-        assert_eq!(imported, 1);
+        assert_eq!(imported.imported, 1);
         let notes = get_notes_impl(&pool).await.unwrap();
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].title, "заметка");
@@ -1418,10 +1548,10 @@ mod tests {
     async fn import_of_missing_or_empty_dir_is_zero() {
         let pool = test_pool().await;
         let dir = temp_dir(); // not created, so it does not exist
-        assert_eq!(import_notes_md_impl(&pool, &dir).await.unwrap(), 0);
+        assert_eq!(import_notes_md_impl(&pool, &dir).await.unwrap().imported, 0);
 
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(import_notes_md_impl(&pool, &dir).await.unwrap(), 0);
+        assert_eq!(import_notes_md_impl(&pool, &dir).await.unwrap().imported, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1438,7 +1568,7 @@ mod tests {
         std::fs::write(dir.join("уже есть.md"), "новое").unwrap();
 
         let imported = import_notes_md_impl(&pool, &dir).await.unwrap();
-        assert_eq!(imported, 1);
+        assert_eq!(imported.imported, 1);
         let notes = get_notes_impl(&pool).await.unwrap();
         assert_eq!(notes.len(), 2);
         assert!(notes.iter().any(|n| n.content == "старое"));
@@ -1652,7 +1782,7 @@ mod tests {
 
         create_note_impl(&pool, CreateNote {
             title: "вторая".into(),
-            content: "ссылка [[переименованная]] внутри".into(),
+            content: "ссылка [[прежнее имя]] внутри".into(),
             tags: vec![],
             linked_task_id: None,
             project_id: None,
@@ -1663,7 +1793,7 @@ mod tests {
             search_notes_impl(&pool, "ссылка".into()).await.unwrap().len(), 1,
             "вторая заметка не нашлась до переименования"
         );
-        rename_note_links_impl(&pool, "переименованная".into(), "новое имя".into())
+        rename_note_links_impl(&pool, "прежнее имя".into(), "новое имя".into())
             .await.unwrap();
 
         reindex_stemmed_notes(&pool).await.unwrap();

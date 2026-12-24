@@ -130,7 +130,10 @@ pub async fn get_projects_at(pool: &SqlitePool, now: DateTime<Utc>) -> AppResult
                     AND s.started_at >= CASE p.goal_period WHEN 'month' THEN ? ELSE ? END
                 ), 0) AS goal_done_mins
          FROM projects p
+         -- A trashed task is not part of the plan, but finished work stays counted:
+         -- the history cleanup also moves it to the Trash.
          LEFT JOIN tasks t ON t.project_id = p.id
+              AND (t.deleted_at IS NULL OR t.completed_at IS NOT NULL)
          GROUP BY p.id
          ORDER BY p.archived, p.created_at",
     )
@@ -355,6 +358,21 @@ mod tests {
         let projects = get_projects_impl(&pool).await.unwrap();
         assert_eq!(projects.len(), 1);
         assert_eq!((projects[0].task_done, projects[0].task_total), (1, 2));
+    }
+
+    #[tokio::test]
+    async fn a_trashed_task_leaves_the_plan_but_done_work_stays() {
+        let pool = test_pool().await;
+        let p = create(&pool, "проект").await;
+        for completed in [false, false, true] {
+            insert_task(&pool, Some(&p.id), completed).await;
+        }
+        sqlx::query("UPDATE tasks SET deleted_at = '2026-01-01T00:00:00+00:00'
+                     WHERE completed_at IS NOT NULL
+                        OR id = (SELECT id FROM tasks WHERE completed_at IS NULL LIMIT 1)")
+            .execute(&pool).await.unwrap();
+        let got = get_projects_impl(&pool).await.unwrap();
+        assert_eq!((got[0].task_total, got[0].task_done), (2, 1));
     }
 
     #[tokio::test]

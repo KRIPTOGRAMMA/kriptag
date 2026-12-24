@@ -67,7 +67,7 @@ export const api = {
   saveNoteImage: (dataBase64: string, ext: string) => invoke<string>("save_note_image", { dataBase64, ext }),
   getImagesDir: () => invoke<string>("get_images_dir"),
   exportNotesMd: (dir: string) => invoke<number>("export_notes_md", { dir }),
-  importNotesMd: (dir: string) => invoke<number>("import_notes_md", { dir }),
+  importNotesMd: (dir: string) => invoke<{ imported: number; skipped: string[] }>("import_notes_md", { dir }),
   exportNoteHtml: (path: string, html: string) => invoke<void>("export_note_html", { path, html }),
   getChecklistTemplates: () => invoke<ChecklistTemplate[]>("get_checklist_templates"),
   createChecklistTemplate: (name: string, items: string[]) =>
@@ -120,6 +120,8 @@ export const api = {
   // Applies the saved combinations without a restart; returns those that could not
   // be registered (taken by the system).
   applyGlobalHotkeys: () => invoke<string[]>("apply_global_hotkeys"),
+  setWorkMode: (mode: AppSettings["work_mode"]) => invoke<void>("set_work_mode", { mode }),
+  // work_mode and quiet_until are not saved here: the tray changes them as well.
   saveSettings: (settings: AppSettings) => invoke<void>("save_settings", { settings }),
   isWayland: () => invoke<boolean>("is_wayland"),
   getTrackingMode: () => invoke<"extended" | "basic">("get_tracking_mode"),
@@ -134,6 +136,9 @@ export const api = {
   doAutoBackup: () => invoke<string>("do_auto_backup"),
   getSubtasks: (taskId: string) => invoke<Subtask[]>("get_subtasks", { taskId }),
   addSubtask: (taskId: string, title: string) => invoke<Subtask>("add_subtask", { taskId, title }),
+  // The whole checklist at once; complete: whether ticking the last item closes the task.
+  saveSubtasks: (taskId: string, items: { title: string; done: boolean }[], complete = true) =>
+    invoke<Subtask[]>("save_subtasks", { taskId, items: items.map(({ title, done }) => ({ title, done })), complete }),
   toggleSubtask: (id: string) => invoke<void>("toggle_subtask", { id }),
   deleteSubtask: (id: string) => invoke<void>("delete_subtask", { id }),
   renameSubtask: (id: string, title: string) => invoke<void>("rename_subtask", { id, title }),

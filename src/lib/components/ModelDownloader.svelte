@@ -4,7 +4,7 @@
   import { api } from "../api/tauri";
   import type { ModelOption, ModelKind } from "../types";
 
-  import { t, i18n } from "../i18n.svelte";
+  import { t, tErr, i18n } from "../i18n.svelte";
   import { localeTag } from "../datetime";
 
   // Which model this picker manages. Defaults to the chat model: the component
@@ -168,7 +168,7 @@
   {/if}
 
   {#if error}
-    <div class="error">{error}</div>
+    <div class="error">{tErr(error)}</div>
   {/if}
 </div>
 

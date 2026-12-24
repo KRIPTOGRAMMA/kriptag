@@ -8,6 +8,7 @@ struct ChatResponse {
 #[derive(Deserialize)]
 struct Choice {
     message: Message,
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -19,6 +20,27 @@ struct Message {
 #[derive(Deserialize)]
 struct AnthropicResponse {
     content: Vec<AnthropicBlock>,
+    stop_reason: Option<String>,
+}
+
+/// An answer cut off at the length limit is not an answer: for an edited selection it
+/// would replace the whole text with its beginning.
+pub(crate) const TRUNCATED: &str = "Ответ ИИ не поместился целиком. Выделите фрагмент короче.";
+
+fn openai_answer(r: ChatResponse) -> Result<String, String> {
+    let choice = r.choices.into_iter().next().ok_or("empty response from OpenAI")?;
+    if choice.finish_reason.as_deref() == Some("length") {
+        return Err(TRUNCATED.into());
+    }
+    Ok(choice.message.content.trim().to_string())
+}
+
+fn anthropic_answer(r: AnthropicResponse) -> Result<String, String> {
+    if r.stop_reason.as_deref() == Some("max_tokens") {
+        return Err(TRUNCATED.into());
+    }
+    let block = r.content.into_iter().next().ok_or("empty response from Anthropic")?;
+    Ok(block.text.trim().to_string())
 }
 
 #[derive(Deserialize)]
@@ -32,8 +54,7 @@ pub async fn ask_openai(api_key: &str, model: &str, system: &str, user: &str) ->
         "messages": [
             {"role": "system", "content": system},
             {"role": "user",   "content": user}
-        ],
-        "max_tokens": 512
+        ]
     });
 
     let resp = reqwest::Client::new()
@@ -50,20 +71,14 @@ pub async fn ask_openai(api_key: &str, model: &str, system: &str, user: &str) ->
         return Err(format!("OpenAI error {status}: {text}"));
     }
 
-    resp.json::<ChatResponse>()
-        .await
-        .map_err(|e| e.to_string())?
-        .choices
-        .into_iter()
-        .next()
-        .map(|c| c.message.content.trim().to_string())
-        .ok_or_else(|| "empty response from OpenAI".into())
+    openai_answer(resp.json().await.map_err(|e| e.to_string())?)
 }
 
 pub async fn ask_anthropic(api_key: &str, model: &str, system: &str, user: &str) -> Result<String, String> {
     let body = serde_json::json!({
         "model": model,
-        "max_tokens": 512,
+        // Required by this API. Room for several pages of text.
+        "max_tokens": 4096,
         "system": system,
         "messages": [
             {"role": "user", "content": user}
@@ -85,12 +100,25 @@ pub async fn ask_anthropic(api_key: &str, model: &str, system: &str, user: &str)
         return Err(format!("Anthropic error {status}: {text}"));
     }
 
-    resp.json::<AnthropicResponse>()
-        .await
-        .map_err(|e| e.to_string())?
-        .content
-        .into_iter()
-        .next()
-        .map(|b| b.text.trim().to_string())
-        .ok_or_else(|| "empty response from Anthropic".into())
+    anthropic_answer(resp.json().await.map_err(|e| e.to_string())?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_off_answer_is_an_error() {
+        let openai = |reason: &str| openai_answer(serde_json::from_value(serde_json::json!({
+            "choices": [{"message": {"content": " начало "}, "finish_reason": reason}]
+        })).unwrap());
+        assert_eq!(openai("stop").unwrap(), "начало");
+        assert_eq!(openai("length").unwrap_err(), TRUNCATED);
+
+        let anthropic = |reason: &str| anthropic_answer(serde_json::from_value(serde_json::json!({
+            "content": [{"type": "text", "text": " начало "}], "stop_reason": reason
+        })).unwrap());
+        assert_eq!(anthropic("end_turn").unwrap(), "начало");
+        assert_eq!(anthropic("max_tokens").unwrap_err(), TRUNCATED);
+    }
 }

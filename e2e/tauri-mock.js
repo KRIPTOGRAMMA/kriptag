@@ -151,13 +151,34 @@
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
   };
 
+  function closeIfAllDone(t) {
+    // Зеркало бэкенда: отметил последнюю подзадачу — задача выполнена
+    // (subtasks.rs::complete_if_all_subtasks_done). Ветку про повторы и
+    // блокировки не дублируем — она уже внутри complete_task, вызываем его.
+    // Зеркало бэкенда: у повтора чек-лист из ОДНОГО пункта не автозакрывает
+    // задачу. Завершение повтора снимает все галочки, поэтому следующая
+    // отметка снова была бы «последней» — и каждый круг двигал дедлайн и
+    // сбрасывал notified_*, то есть заново ставил задачу в очередь уведомлений.
+    const repeats = t.recurrence && t.recurrence !== "None";
+    if (t.subtasks.length > 0 && t.subtasks.every((x) => x.done)
+        && !(repeats && t.subtasks.length < 2)
+        && !t.hidden && !t.deleted_at) {
+      // Заблокированную задачу закрыть нельзя, но правка чек-листа при этом
+      // должна уцелеть — в Rust это `let _ =`, здесь try/catch.
+      try { commands.complete_task({ id: t.id }); } catch { /* остаётся открытой */ }
+    }
+  }
+
   const commands = {
     // --- настройки / окружение ---
     get_settings: () => ({ ...db.settings }),
     save_settings: ({ settings }) => {
-      db.settings = { ...db.settings, ...settings };
+      // Как в Rust: режим и паузу меняет ещё и трей, поэтому отсюда они не пишутся.
+      const { work_mode, quiet_until } = db.settings ?? {};
+      db.settings = { ...db.settings, ...settings, work_mode, quiet_until };
       persist();
     },
+    set_work_mode: ({ mode }) => { db.settings = { ...db.settings, work_mode: mode }; persist(); },
     // Тест страницы биндов композитора выставляет window.__forceWayland: это
     // единственный шаг онбординга, которого на не-Wayland быть не должно.
     is_wayland: () => window.__forceWayland === true,
@@ -254,12 +275,19 @@
         updated_at: now(),
       };
       db.tasks.push(full);
+      if (full.status === "Done") { full.status = "Todo"; return commands.complete_task({ id: full.id }); }
       persist();
       return { ...full };
     },
     update_task: ({ id, patch }) => {
       const t = findTask(id);
       if (!t) throw `Задача не найдена: ${id}`;
+      // «Готово» — не просто значение поля, а выполнение задачи.
+      if (patch.status === "Done" && !t.hidden) {
+        const { status, ...rest } = patch;
+        if (openBlockers(id).length === 0) commands.update_task({ id, patch: rest });
+        return commands.complete_task({ id });
+      }
       for (const [k, v] of Object.entries(patch)) {
         if (v === undefined) continue;
         // конвенции бэкенда: пустая строка = снять значение
@@ -309,7 +337,10 @@
         // в Todo из любого статуса; чеклист — план следующего прогона, сброс.
         t.status = "Todo";
         t.hidden = false;
-        t.deadline = new Date(Date.now() + 864e5).toISOString();
+        // От прежнего дедлайна, чтобы время сохранилось, и мимо пропущенных разов.
+        let next = t.deadline ? new Date(t.deadline).getTime() : Date.now();
+        do { next += 864e5; } while (next <= Date.now());
+        t.deadline = new Date(next).toISOString();
         for (const s of t.subtasks) s.done = false;
       } else {
         t.status = "Done";
@@ -408,27 +439,24 @@
       persist();
       return { ...sub };
     },
+    save_subtasks: ({ taskId, items, complete }) => {
+      const t = findTask(taskId);
+      if (!t) throw `Задача не найдена: ${taskId}`;
+      const ticked = items.some((x, i) => x.done && !t.subtasks[i]?.done);
+      t.subtasks = items.map((x, i) => ({
+        id: t.subtasks[i]?.id ?? uuid(), task_id: taskId, title: x.title.trim(), done: x.done, position: i,
+      }));
+      if (complete && ticked) closeIfAllDone(t);
+      persist();
+      return t.subtasks.map((s) => ({ ...s }));
+    },
     toggle_subtask: ({ id }) => {
       for (const t of db.tasks) {
         const s = t.subtasks.find((s) => s.id === id);
         if (!s) continue;
         s.done = !s.done;
         persist();
-        // Зеркало бэкенда: отметил последнюю подзадачу — задача выполнена
-        // (subtasks.rs::complete_if_all_subtasks_done). Ветку про повторы и
-        // блокировки не дублируем — она уже внутри complete_task, вызываем его.
-        // Зеркало бэкенда: у повтора чек-лист из ОДНОГО пункта не автозакрывает
-        // задачу. Завершение повтора снимает все галочки, поэтому следующая
-        // отметка снова была бы «последней» — и каждый круг двигал дедлайн и
-        // сбрасывал notified_*, то есть заново ставил задачу в очередь уведомлений.
-        const repeats = t.recurrence && t.recurrence !== "None";
-        if (t.subtasks.length > 0 && t.subtasks.every((x) => x.done)
-            && !(repeats && t.subtasks.length < 2)
-            && !t.hidden && !t.deleted_at) {
-          // Заблокированную задачу закрыть нельзя, но правка чек-листа при этом
-          // должна уцелеть — в Rust это `let _ =`, здесь try/catch.
-          try { commands.complete_task({ id: t.id }); } catch { /* остаётся открытой */ }
-        }
+        closeIfAllDone(t);
         return;
       }
     },
@@ -637,7 +665,7 @@
         count++;
       }
       persist();
-      return count;
+      return { imported: count, skipped: db.mdSkipped ?? [] };
     },
     export_note_html: ({ path, html }) => {
       db.exportedHtml = { path, html };

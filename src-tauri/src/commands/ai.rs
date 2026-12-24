@@ -75,7 +75,7 @@ pub async fn ai_edit_selection(
             ask_ai_verbatim(&app, system, &text).await
         }.await;
         let payload = match r {
-            Ok(result) => SelectionEditPayload { request_id, result: Some(strip_wrapping(&result).to_string()), error: None },
+            Ok(result) => SelectionEditPayload { request_id, result: Some(unwrap_edit(&text, &result).to_string()), error: None },
             Err(e) => SelectionEditPayload { request_id, result: None, error: Some(e) },
         };
         let _ = app.emit("ai-selection-result", payload);
@@ -159,13 +159,24 @@ pub struct AiResult {
     pub error: Option<String>,
 }
 
+// A model likes to wrap its answer in quotes. If the original was wrapped the same way,
+// though, they are part of the text.
+fn unwrap_edit<'a>(original: &str, edited: &'a str) -> &'a str {
+    if strip_wrapping(original) == original.trim() { strip_wrapping(edited) } else { edited.trim() }
+}
+
 // Strips one pair of outer markdown/quote characters from the ends of a line:
 // "**text**" -> "text", "`text`" -> "text", "«text»" -> "text".
 fn strip_wrapping(s: &str) -> &str {
     let s = s.trim();
     for (open, close) in [("**", "**"), ("__", "__"), ("`", "`"), ("«", "»"), ("\"", "\""), ("'", "'")] {
         if s.len() > open.len() + close.len() && s.starts_with(open) && s.ends_with(close) {
-            return s[open.len()..s.len() - close.len()].trim();
+            let inner = &s[open.len()..s.len() - close.len()];
+            // The same marker inside means these are two pairs: "**a** and **b**".
+            if inner.contains(open) || inner.contains(close) {
+                return s;
+            }
+            return inner.trim();
         }
     }
     s
@@ -192,9 +203,13 @@ fn clean_subtask_line(line: &str) -> Option<String> {
     // Numbering ("1." "2)") and list bullets ("-", "•", a lone "* "), but not a
     // "**" pair — that is markdown bold and must reach strip_wrapping below
     // untouched.
+    // Digits count as numbering only with the mark after them: "3 sets of squats" and
+    // "2024 report" start with a number that belongs to the text.
     let stripped = l
         .trim_start_matches(|c: char| c.is_ascii_digit())
-        .trim_start_matches(['.', ')'])
+        .strip_prefix(['.', ')'])
+        .filter(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()) && l.starts_with(|c: char| c.is_ascii_digit()))
+        .unwrap_or(l)
         .trim_start();
     let stripped = if let Some(rest) = stripped.strip_prefix("* ") {
         rest
@@ -1152,5 +1167,22 @@ mod tests {
     #[test]
     fn unknown_selection_mode_is_rejected() {
         assert!(selection_system_prompt("delete-everything").is_err());
+    }
+
+    #[test]
+    fn two_bold_words_are_not_a_wrapper() {
+        assert_eq!(strip_wrapping("**Цель** и **Срок**"), "**Цель** и **Срок**");
+        assert_eq!(strip_wrapping("**Цель**"), "Цель");
+        assert_eq!(unwrap_edit("**цель**", "**Цель**"), "**Цель**", "жирный был в самом тексте");
+        assert_eq!(unwrap_edit("цель", "**Цель**"), "Цель");
+    }
+
+    #[test]
+    fn a_leading_number_is_kept_unless_it_is_numbering() {
+        assert_eq!(clean_subtask_line("3 подхода приседаний").as_deref(), Some("3 подхода приседаний"));
+        assert_eq!(clean_subtask_line("2024 год").as_deref(), Some("2024 год"));
+        assert_eq!(clean_subtask_line("2. купить хлеб").as_deref(), Some("купить хлеб"));
+        assert_eq!(clean_subtask_line("1.5 литра молока").as_deref(), Some("1.5 литра молока"));
+        assert_eq!(clean_subtask_line("12) купить хлеб").as_deref(), Some("купить хлеб"));
     }
 }

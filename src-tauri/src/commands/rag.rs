@@ -20,7 +20,7 @@ use sqlx::SqlitePool;
 use tauri::{Emitter, Manager};
 
 use crate::commands::ai::{Prompt, ask_ai_localized};
-use crate::commands::notes::{Note, search_notes_impl};
+use crate::commands::notes::{Note, notes_matching_any_word};
 
 /// How many notes go into the context.
 ///
@@ -134,7 +134,7 @@ async fn run_ask(app: &tauri::AppHandle, question: &str) -> Result<(String, Vec<
 /// The retrieval step, kept separate so it can be tested against a real database
 /// without a model behind it.
 pub async fn retrieve(pool: &SqlitePool, question: &str) -> Result<Vec<Note>, String> {
-    let mut found = search_notes_impl(pool, question.to_string())
+    let mut found = notes_matching_any_word(pool, question)
         .await
         .map_err(|e| e.to_string())?;
     found.truncate(MAX_NOTES);
@@ -234,10 +234,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_whole_question_finds_the_note() {
+        let pool = test_pool().await;
+        add(&pool, "поездка", "выехать в субботу, забрать билеты").await;
+        add(&pool, "рецепт", "что нужно: тесто и начинка для пирога").await;
+
+        let got = retrieve(&pool, "Что мне нужно забрать для поездки?").await.unwrap();
+        assert_eq!(got.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["поездка"]);
+        // Nothing but service words: nothing to look for, and not an FTS syntax error.
+        assert!(retrieve(&pool, "а что это?").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn retrieval_inherits_stemming_from_search() {
-        // The point of building on search_notes_impl rather than a query of its
-        // own: v0.10.19 taught search about word forms, and the chat got it for
-        // free. If retrieval is ever rewritten to query FTS directly, this fails.
+        // Retrieval asks the same stemmed index as the search box (v0.10.19), so a
+        // word is found in any form.
         let pool = test_pool().await;
         add(&pool, "хозяйство", "сходить за покупками").await;
 

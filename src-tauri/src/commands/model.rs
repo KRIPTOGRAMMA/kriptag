@@ -243,6 +243,18 @@ pub async fn model_status(app: AppHandle, kind: Option<ModelKind>) -> Result<Mod
     Ok(ModelStatus { exists, size_bytes, installed_url })
 }
 
+// By the first four bytes: "GGUF" for a chat model, and for whisper the ggml magic
+// 0x67676d6c, which lies in the file in little-endian order.
+fn looks_like_model(path: &std::path::Path, kind: ModelKind) -> bool {
+    use std::io::Read;
+    let mut magic = [0u8; 4];
+    let read = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut magic));
+    read.is_ok() && &magic == match kind {
+        ModelKind::Llm => b"GGUF",
+        ModelKind::Whisper => b"lmgg",
+    }
+}
+
 #[tauri::command]
 pub async fn download_model(app: AppHandle, url: String, kind: Option<ModelKind>) -> Result<(), String> {
     let kind = kind.unwrap_or(ModelKind::Llm);
@@ -281,7 +293,27 @@ pub async fn download_model(app: AppHandle, url: String, kind: Option<ModelKind>
 
     file.flush().map_err(|e| e.to_string())?;
     drop(file);
-    std::fs::rename(&part_path, &final_path).map_err(|e| e.to_string())?;
+
+    // A link to a web page about the model downloads just as successfully as the model.
+    // Checked before the rename: the working model must survive a wrong link.
+    if !looks_like_model(&part_path, kind) {
+        let _ = std::fs::remove_file(&part_path);
+        return Err("По этой ссылке не модель. Нужна прямая ссылка на файл; прежняя модель не тронута.".into());
+    }
+
+    if kind == ModelKind::Llm {
+        // It would go on answering with the old model, and on Windows it also keeps the
+        // file open, which makes replacing it fail.
+        crate::ai::sidecar::stop(&app);
+    }
+    let mut renamed = std::fs::rename(&part_path, &final_path);
+    for _ in 0..10 {
+        if renamed.is_ok() { break; }
+        // The killed process lets go of the file with a delay.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        renamed = std::fs::rename(&part_path, &final_path);
+    }
+    renamed.map_err(|e| e.to_string())?;
 
     // Remember WHICH model this is. The file is always saved under the same name
     // (model.gguf), so the filesystem cannot answer the question afterwards, and
@@ -306,6 +338,22 @@ pub async fn download_model(app: AppHandle, url: String, kind: Option<ModelKind>
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn a_web_page_is_not_a_model() {
+        let path = std::env::temp_dir().join(format!("kriptag-model-{}", uuid::Uuid::new_v4()));
+        for (bytes, llm, whisper) in [
+            (&b"GGUF\x03\0\0\0"[..], true, false),
+            (&b"lmgg\0\0\0\0"[..], false, true),
+            (&b"<!doctype html>"[..], false, false),
+            (&b"GG"[..], false, false),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(looks_like_model(&path, ModelKind::Llm), llm, "{bytes:?}");
+            assert_eq!(looks_like_model(&path, ModelKind::Whisper), whisper, "{bytes:?}");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
 
     // Every invariant below now holds for both catalogues: they are downloaded by
     // the same code and shown by the same component, so a rule that mattered for

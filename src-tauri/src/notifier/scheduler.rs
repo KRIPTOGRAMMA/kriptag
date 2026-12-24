@@ -198,7 +198,7 @@ pub struct ReminderDue {
 // silent forever.
 pub async fn note_reminders_due(pool: &SqlitePool, now: chrono::DateTime<Utc>) -> Vec<ReminderDue> {
     let rows = match sqlx::query(
-        "SELECT id, title FROM notes WHERE notified_reminder = 0 AND reminder_at IS NOT NULL AND reminder_at <= ?"
+        "SELECT id, title FROM notes WHERE notified_reminder = 0 AND deleted_at IS NULL AND reminder_at IS NOT NULL AND reminder_at <= ?"
     )
     .bind(now.to_rfc3339())
     .fetch_all(pool)
@@ -1189,6 +1189,9 @@ mod tests {
         insert_note(&pool, "уже уведомлена", Some(&ts(5)), true).await;
         insert_note(&pool, "ещё рано", Some(&ts(-30)), false).await;
         insert_note(&pool, "без напоминания", None, false).await;
+        let trashed = insert_note(&pool, "в корзине", Some(&ts(5)), false).await;
+        sqlx::query("UPDATE notes SET deleted_at = ? WHERE id = ?")
+            .bind(ts(1)).bind(&trashed).execute(&pool).await.unwrap();
 
         let due = note_reminders_due(&pool, now).await;
         let titles: std::collections::HashSet<&str> = due.iter().map(|d| d.title.as_str()).collect();

@@ -2282,10 +2282,16 @@ test("вики-заметки: переименование обновляет �
   // По заголовку, а не по строке целиком: в превью «Черновика» тоже есть «Идея».
   await page.locator(".note-title", { hasText: "Идея" }).click();
   await title.fill("Идея v2");
-  await expect(page.locator(".rename-toast")).toHaveText("Обновлено ссылок: 1");
+  // Автосохранение прошло, но название ещё в правке: ссылки его не догоняют.
+  await expect(page.locator(".note-title", { hasText: "Идея v2" })).toBeVisible();
+  const draft = () => page.evaluate(() =>
+    JSON.parse(localStorage.getItem("__mock_db")!).notes.find((n: any) => n.title === "Черновик").content);
+  expect(await draft()).toContain("[[Идея]]");
 
-  // ссылки отрендерены живьём (виджеты, не сырой текст): цель и алиас — как надо
+  // Уход к другой заметке заканчивает правку названия.
   await page.locator(".note-item", { hasText: "Черновик" }).click();
+  await expect(page.locator(".rename-toast")).toHaveText("Обновлено ссылок: 1");
+  // ссылки отрендерены живьём (виджеты, не сырой текст): цель и алиас — как надо
   await expect(page.locator("a.cm-wikilink", { hasText: "Идея v2" })).toHaveCount(1);
   await expect(page.locator("a.cm-wikilink", { hasText: "та самая" })).toHaveCount(1);
 
@@ -8171,7 +8177,7 @@ test("слот: несохранённый чеклист не даёт уйти
   await withMock(page);
   await page.goto("/quick-window.html");
   await page.locator(".checklist-editor .cm-line").first().click();
-  await page.evaluate(() => { (window as any).__mockFailNext = { cmd: "rename_subtask", msg: "database is locked" }; });
+  await page.evaluate(() => { (window as any).__mockFailNext = { cmd: "save_subtasks", msg: "database is locked" }; });
   await page.keyboard.press("End");
   await page.keyboard.type("!");
   await page.getByRole("tab", { name: "Заметка" }).click();
@@ -8242,4 +8248,85 @@ test("заметка: выполненная задача и архивный п
   await page.locator(".note-item").first().click();
   await expect(page.locator(".editor-meta")).toContainText("сданный отчёт");
   await expect(page.locator(".editor-meta")).toContainText("Ремонт");
+});
+
+// --- Окно задачи: чек-лист одним куском и только изменённые поля ---
+
+async function openTaskWindow(page: Page, task: object) {
+  const now = new Date().toISOString();
+  await seedDb(page, { notes: [], projects: [], settings: { onboarding_complete: true }, tasks: [{
+    id: "t1", title: "задача", description: "", status: "Todo", priority: "Medium", category: "Work",
+    tags: [], hidden: false, recurrence: "None", subtasks: [], created_at: now, updated_at: now, ...task,
+  }] });
+  await withMock(page);
+  await page.goto("/");
+  await page.locator(".nav").getByRole("button", { name: "Задачи" }).click();
+  // Тем же сигналом задачу открывает поиск по Ctrl+K.
+  await page.getByText("задача", { exact: true }).first().dblclick();
+  await expect(page.getByText("Редактировать задачу")).toBeVisible();
+}
+const dbTask = (page: Page) =>
+  page.evaluate(() => JSON.parse(localStorage.getItem("__mock_db")!).tasks[0]);
+const saveTaskWindow = async (page: Page) => {
+  await page.locator(".modal.dialog").getByRole("button", { name: /Сохранить$/ }).click();
+  await expect(page.locator(".modal.dialog")).toHaveCount(0);
+};
+
+test("окно задачи: отмеченная первая строка не закрывает задачу", async ({ page }) => {
+  await openTaskWindow(page, {});
+  await page.locator(".modal .checklist-editor .cm-content").click();
+  await page.evaluate(() => { (window as any).__mockDelay = { cmd: "save_subtasks", ms: 100 }; });
+  await page.keyboard.insertText("[x] раз\n[ ] два");
+  await saveTaskWindow(page);
+  const task = await dbTask(page);
+  expect(task.subtasks.map((s: any) => [s.title, s.done])).toEqual([["раз", true], ["два", false]]);
+  expect(task.hidden).toBe(false);
+});
+
+test("окно задачи: последняя галочка у повтора двигает срок, и окно его не возвращает", async ({ page }) => {
+  const deadline = new Date(Date.now() + 36e5).toISOString();
+  await openTaskWindow(page, { recurrence: "Daily", deadline, subtasks: [
+    { id: "s1", task_id: "t1", title: "раз", done: true, position: 0 },
+    { id: "s2", task_id: "t1", title: "два", done: false, position: 1 }] });
+  await page.locator(".modal .checklist-editor .cm-content").click();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.insertText("[x] раз\n[x] два");
+  await saveTaskWindow(page);
+  const task = await dbTask(page);
+  expect(new Date(task.deadline).getTime()).toBe(new Date(deadline).getTime() + 864e5);
+  expect(task.subtasks.every((s: any) => !s.done)).toBe(true);
+});
+
+test("окно задачи: статус «Готово» выполняет задачу, а стёртый срок снимается", async ({ page }) => {
+  await openTaskWindow(page, { deadline: new Date(Date.now() + 36e5).toISOString() });
+  await page.locator('.modal input[type="datetime-local"]').fill("");
+  await page.locator(".modal").getByRole("button", { name: "Статус" }).click();
+  await page.getByRole("option").nth(2).click();
+  await saveTaskWindow(page);
+  const task = await dbTask(page);
+  expect(task.hidden).toBe(true);
+  expect(task.completed_at).toBeTruthy();
+  expect(task.deadline).toBeFalsy();
+});
+
+test("настройки: режим и пауза из трея не затираются открытой страницей", async ({ page }) => {
+  await seedDb(page, { tasks: [], notes: [], projects: [], settings: { onboarding_complete: true, work_mode: "Light" } });
+  await withMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Настройки" }).click();
+  const mode = page.locator(".row", { hasText: "Режим" }).getByRole("button", { name: "Режим работы" });
+  await expect(mode).toHaveText(/Light/);
+  const settings = () => page.evaluate(() => JSON.parse(localStorage.getItem("__mock_db")!).settings);
+
+  // Трей переключил режим и поставил паузу.
+  await page.evaluate(async () => {
+    const w = window as any;
+    await w.__TAURI_INTERNALS__.invoke("set_work_mode", { mode: "Focus" });
+    w.__mockEmit("work-mode", "Focus");
+  });
+  await expect(mode).toHaveText(/Focus/);
+  // И выбор на странице по-прежнему сохраняется.
+  await mode.click();
+  await page.getByRole("option", { name: "Study" }).click();
+  await expect.poll(async () => (await settings()).work_mode).toBe("Study");
 });

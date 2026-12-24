@@ -731,22 +731,7 @@
     if (same) return;
     subsBusy[task.id] = true;
     try {
-      await taskStore.guarded(async () => {
-        for (let i = current.length; i < orig.length; i++) {
-          await api.deleteSubtask(orig[i].id);
-        }
-        for (let i = 0; i < current.length; i++) {
-          const c = current[i];
-          const o = orig[i];
-          if (!o) {
-            const added = await api.addSubtask(task.id, c.title);
-            if (c.done) await api.toggleSubtask(added.id);
-          } else {
-            if (o.title !== c.title) await api.renameSubtask(o.id, c.title);
-            if (o.done !== c.done) await api.toggleSubtask(o.id);
-          }
-        }
-      });
+      await taskStore.guarded(async () => { await api.saveSubtasks(task.id, current); });
       await taskStore.load();
     } finally {
       subsBusy[task.id] = false;

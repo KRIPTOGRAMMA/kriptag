@@ -606,10 +606,13 @@
 
   // The model's answer arrives as an event, like every other AI command here.
   let ruleUnlisten: UnlistenFn | null = null;
-  onDestroy(() => ruleUnlisten?.());
+  let modeUnlisten: UnlistenFn | null = null;
+  onDestroy(() => { ruleUnlisten?.(); modeUnlisten?.(); });
 
   onMount(async () => {
     syncIsDark();
+    // The mode can also be switched from the tray while this page is open.
+    modeUnlisten = await listen<AppSettings["work_mode"]>("work-mode", (e) => { settings.work_mode = e.payload; });
     ruleUnlisten = await listen<{ rules: AppCategoryRule[] | null; error: string | null }>(
       "ai-app-rules",
       (e) => {
@@ -846,6 +849,9 @@
       settings.keybinds = JSON.stringify(keybinds);
       settings.global_keybinds = JSON.stringify(globalBinds);
       await api.saveSettings(settings);
+      // A key typed in is known now: clearing it later does mean deleting it.
+      if (settings.openai_key) settings.openai_key_unread = false;
+      if (settings.anthropic_key) settings.anthropic_key_unread = false;
       // Re-registration with the OS: without it a new combination would only start
       // working after a restart while the old one kept firing. Under autosave it
       // is conditional — every keystroke in an unrelated field used to drag the
@@ -1039,8 +1045,11 @@
     try {
       const dir = await openDialog({ directory: true, multiple: false });
       if (!dir) return;
-      const count = await api.importNotesMd(dir as string);
+      const { imported: count, skipped } = await api.importNotesMd(dir as string);
       notesMdMsg = t("Импортировано заметок: {n}. Совпадения по названию создаются как отдельные заметки.", { n: count });
+      if (skipped.length > 0) {
+        notesMdMsg += " " + t("Не удалось прочитать: {files}.", { files: skipped.join(", ") });
+      }
     } catch (e) {
       error = String(e);
     }
@@ -1087,7 +1096,7 @@
   </div>
 
   {#if error}
-    <div class="alert">{error}</div>
+    <div class="alert">{tErr(error)}</div>
   {/if}
 
   {#if searchQuery.trim() && !sectionMatches.some(Boolean)}
@@ -1407,7 +1416,10 @@
         <Select
           value={settings.work_mode}
           ariaLabel={t("Режим работы")}
-          onChange={(v) => (settings!.work_mode = v as AppSettings["work_mode"])}
+          onChange={(v) => {
+            settings.work_mode = v as AppSettings["work_mode"];
+            api.setWorkMode(settings.work_mode).catch((e) => { error = String(e); });
+          }}
           options={["Light", "Focus", "Study"].map(m => ({ value: m, label: m }))}
         />
       </span>

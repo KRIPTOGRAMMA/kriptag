@@ -184,28 +184,33 @@
     newTemplateName = "";
   }
 
-  // The checklist diffed against the task's original subtasks. Lines of text are
-  // matched to existing subtasks positionally (no id is stored in the text, see the
-  // comment on subsText): line i edits subtask i, extra lines are added and extra
-  // subtasks removed. That way editing the wording stays a rename and keeps the tick
-  // rather than recreating the subtask from scratch.
-  async function applySubtaskChanges(taskId: string) {
+  // Line i edits subtask i (no id is stored in the text, see the comment on subsText),
+  // so changing the wording stays a rename and keeps the tick.
+  async function applySubtaskChanges(taskId: string, complete: boolean) {
     const orig = task?.subtasks ?? [];
     const current = parseChecklist(subsText);
-    for (let i = current.length; i < orig.length; i++) {
-      await api.deleteSubtask(orig[i].id);
-    }
-    for (let i = 0; i < current.length; i++) {
-      const s = current[i];
-      const o = orig[i];
-      if (!o) {
-        const added = await api.addSubtask(taskId, s.title);
-        if (s.done) await api.toggleSubtask(added.id);
-      } else {
-        if (o.title !== s.title) await api.renameSubtask(o.id, s.title);
-        if (o.done !== s.done) await api.toggleSubtask(o.id);
-      }
-    }
+    const same =
+      current.length === orig.length &&
+      current.every((c, i) => c.title === orig[i].title && c.done === orig[i].done);
+    if (!same) await api.saveSubtasks(taskId, current, complete);
+  }
+
+  // Only what was changed here. The rest may have moved on since the window opened
+  // (ticking the last item in another window, a repeat's next deadline), and sending
+  // it would put the old values back.
+  function changedFields(before: Task, deadlineIso: string | null, recurrence: Recurrence): UpdateTaskPayload {
+    const patch: UpdateTaskPayload = {};
+    if (title.trim() !== before.title) patch.title = title.trim();
+    if (description.trim() !== (before.description ?? "").trim()) patch.description = description.trim();
+    if (status !== before.status) patch.status = status;
+    if (priority !== before.priority) patch.priority = priority;
+    if (category !== before.category) patch.category = category;
+    if (parseTags(tagsInput).join() !== before.tags.join()) patch.tags = parseTags(tagsInput);
+    if (JSON.stringify(recurrence) !== JSON.stringify(before.recurrence ?? "None")) patch.recurrence = recurrence;
+    if (projectId !== (before.project_id ?? "")) patch.project_id = projectId;
+    // An empty string takes the deadline off.
+    if (deadline !== (before.deadline ? toLocalInput(before.deadline) : "")) patch.deadline = deadlineIso ?? "";
+    return patch;
   }
 
   function buildRecurrence(): Recurrence {
@@ -242,21 +247,19 @@
       const deadlineIso = deadline ? new Date(deadline).toISOString() : null;
 
       if (isEdit) {
-        // Subtasks go before onSave: onSave updates the task and re-reads the store,
-        // picking up the checklist changes along the way.
-        await applySubtaskChanges(task!.id);
-        const patch: UpdateTaskPayload = {
-          title: title.trim(),
-          description: description.trim() || undefined,
-          status,
-          priority,
-          category,
-          tags: parseTags(tagsInput),
-          recurrence,
-          project_id: projectId,
-          ...(deadlineIso ? { deadline: deadlineIso } : {}),
-        };
-        await onSave(patch);
+        const patch = changedFields(task!, deadlineIso, recurrence);
+        if (patch.status === "Done") {
+          // Completing closes the checklist (or clears it for the next run), so the
+          // checklist goes first and does not complete the task on its own.
+          await applySubtaskChanges(task!.id, false);
+          await onSave(patch);
+        } else {
+          // The checklist goes last: its final tick completes the task, and nothing
+          // may be written over that.
+          await onSave(patch);
+          await applySubtaskChanges(task!.id, true);
+          await taskStore.load();
+        }
       } else {
         const payload: CreateTaskPayload = {
           title: title.trim(),
@@ -272,10 +275,9 @@
         const created = await onSave(payload);
         const newSubs = parseChecklist(subsText);
         if (created && "id" in created && newSubs.length > 0) {
-          for (const s of newSubs) {
-            const added = await api.addSubtask(created.id, s.title);
-            if (s.done) await api.toggleSubtask(added.id);
-          }
+          // Created as "Done", the task is already closed, and so are its items.
+          const items = newSubs.map((s) => ({ ...s, done: s.done || created.hidden }));
+          await api.saveSubtasks(created.id, items, status !== "Done");
           await taskStore.load(); // create already re-read the store BEFORE the subtasks
         }
       }

@@ -22,6 +22,11 @@ pub async fn create_task_impl(pool: &SqlitePool, task: CreateTask) -> AppResult<
   // An unknown category/status silently falls back (the former enum semantics)
   new_task.category = crate::commands::categories::valid_or_fallback(pool, &new_task.category).await;
   new_task.status = crate::commands::statuses::valid_or_fallback(pool, &new_task.status).await;
+  // "Done" is more than a status, see complete_task_impl: created open, then completed.
+  let complete = new_task.status == "Done";
+  if complete {
+    new_task.status = "Todo".to_string();
+  }
   // A new task goes to the end of the list
   new_task.sort_order = sqlx::query_scalar::<_, i64>("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM tasks")
     .fetch_one(pool)
@@ -48,6 +53,9 @@ pub async fn create_task_impl(pool: &SqlitePool, task: CreateTask) -> AppResult<
   .execute(pool)
   .await?;
 
+  if complete {
+    return complete_task_impl(pool, new_task.id).await;
+  }
   Ok(new_task)
 }
 
@@ -82,12 +90,27 @@ pub async fn delete_task(
 // it is filtered out in get_tasks_impl. Real deletion goes through
 // purge_deleted_task.
 pub async fn delete_task_impl(pool: &SqlitePool, id: String) -> AppResult<()> {
+  let now = Utc::now();
+  let mut tx = pool.begin().await?;
   sqlx::query("UPDATE tasks SET deleted_at = ? WHERE id = ?")
-    .bind(Utc::now().to_rfc3339())
-    .bind(id)
-    .execute(pool)
+    .bind(now.to_rfc3339())
+    .bind(&id)
+    .execute(&mut *tx)
     .await?;
+  stop_tracking_of(&mut tx, &id, now).await?;
+  tx.commit().await?;
 
+  Ok(())
+}
+
+// Nobody is working on a task that is finished or thrown away. Left open, its session
+// kept counting time until another one was started.
+async fn stop_tracking_of(tx: &mut sqlx::SqliteConnection, id: &str, now: DateTime<Utc>) -> AppResult<()> {
+  sqlx::query("UPDATE task_sessions SET ended_at = ? WHERE task_id = ? AND ended_at IS NULL")
+    .bind(now.to_rfc3339())
+    .bind(id)
+    .execute(tx)
+    .await?;
   Ok(())
 }
 
@@ -232,8 +255,18 @@ pub async fn update_task_impl(pool: &SqlitePool, id: String, patch: UpdateTask) 
         task.title = title;
     }
     if let Some(desc) = patch.description   { task.description = Some(desc); }
+    // "Done" is not just another value in the column: completing hides the task, closes
+    // its checklist, moves a repeat on and is refused for a blocked task. Checked before
+    // anything is written, so a refusal leaves the whole task as it was.
+    let mut complete = false;
     if let Some(status) = patch.status {
-        task.status = crate::commands::statuses::valid_or_fallback(pool, &status).await;
+        let status = crate::commands::statuses::valid_or_fallback(pool, &status).await;
+        if status == "Done" && !task.hidden {
+            ensure_not_blocked(pool, &id).await?;
+            complete = true;
+        } else {
+            task.status = status;
+        }
     }
     if let Some(priority) = patch.priority  { task.priority = priority; }
     if let Some(category) = patch.category {
@@ -312,6 +345,9 @@ pub async fn update_task_impl(pool: &SqlitePool, id: String, patch: UpdateTask) 
     .execute(pool)
     .await?;
 
+    if complete {
+        return complete_task_impl(pool, id).await;
+    }
     Ok(task)
 }
 
@@ -323,16 +359,21 @@ pub async fn complete_task(
   complete_task_impl(pool.inner(), id).await
 }
 
-pub async fn complete_task_impl(pool: &SqlitePool, id: String) -> AppResult<Task> {
-  // A blocked task cannot be completed. The check lives here rather than in the
-  // UI alone: a task can also be completed from the tray, the quick slot and the
-  // command palette, and every one of those paths would otherwise bypass it.
-  let blockers = crate::commands::dependencies::blockers_of(pool, &id).await?;
+// A blocked task cannot be completed. The check lives here rather than in the
+// UI alone: a task can also be completed from the tray, the quick slot and the
+// command palette, and every one of those paths would otherwise bypass it.
+async fn ensure_not_blocked(pool: &SqlitePool, id: &str) -> AppResult<()> {
+  let blockers = crate::commands::dependencies::blockers_of(pool, id).await?;
   if !blockers.is_empty() {
     let names = blockers.iter().map(|b| b.title.clone()).collect::<Vec<_>>().join(", ");
     let lang = crate::i18n::current_lang(pool).await;
     return Err(AppError::Other(crate::i18n::tr_args("Сначала выполните: {tasks}.", lang, &[("tasks", names)])));
   }
+  Ok(())
+}
+
+pub async fn complete_task_impl(pool: &SqlitePool, id: String) -> AppResult<Task> {
+  ensure_not_blocked(pool, &id).await?;
 
   let row = sqlx::query_as::<_, TaskRow>("SELECT * FROM tasks WHERE id = ?")
         .bind(&id)
@@ -354,7 +395,7 @@ pub async fn complete_task_impl(pool: &SqlitePool, id: String) -> AppResult<Task
   // "completed").
   let subtasks_done: bool;
 
-  match task.recurrence.next_occurrence(now) {
+  match task.recurrence.next_due(task.deadline, now) {
     None => {
       task.status = "Done".to_string();
       task.hidden = true;
@@ -364,8 +405,8 @@ pub async fn complete_task_impl(pool: &SqlitePool, id: String) -> AppResult<Task
     Some(next_deadline) => {
       // Shift scheduled_at by the same delta as the deadline. For Weekdays that
       // is not a fixed Duration (the interval depends on the current weekday), so
-      // we compute it explicitly as next_deadline - now instead of to_duration.
-      let delta = next_deadline - now;
+      // we compute it explicitly instead of taking to_duration.
+      let delta = next_deadline - task.deadline.unwrap_or(now);
       task.deadline = Some(next_deadline);
       if let Some(scheduled) = &task.scheduled_at {
         task.scheduled_at = Some(*scheduled + delta);
@@ -416,6 +457,8 @@ pub async fn complete_task_impl(pool: &SqlitePool, id: String) -> AppResult<Task
   .bind(&id)
   .execute(&mut *tx)
   .await?;
+
+  stop_tracking_of(&mut tx, &id, now).await?;
 
   tx.commit().await?;
 
@@ -531,7 +574,7 @@ pub async fn search_tasks_snippet_impl(pool: &SqlitePool, query: String) -> AppR
 
   let rows = sqlx::query(
     "SELECT t.*,
-            snippet(tasks_fts, 2, '<mark>', '</mark>', '…', 32) AS snippet
+            snippet(tasks_fts, 1, '<mark>', '</mark>', '…', 32) AS snippet
      FROM tasks t
      INNER JOIN tasks_fts ON tasks_fts.rowid = t.rowid
      WHERE tasks_fts MATCH ?
@@ -660,6 +703,63 @@ mod tests {
         assert!(done.completed_at.is_some());
     }
 
+    // The edit window and the "+" of the Done column send a status like any other field.
+    #[tokio::test]
+    async fn choosing_done_really_completes() {
+        let pool = test_pool().await;
+        let mut ct = new_task("сразу готовая");
+        ct.status = "Done".into();
+        let t = create_task_impl(&pool, ct).await.unwrap();
+        assert!(t.hidden && t.completed_at.is_some(), "создана как «Готово», но не выполнена");
+
+        let done = |title: &str| UpdateTask {
+            title: Some(title.into()), status: Some("Done".into()), ..Default::default()
+        };
+        let a = create_task_impl(&pool, new_task("а")).await.unwrap();
+        let b = create_task_impl(&pool, new_task("б")).await.unwrap();
+        crate::commands::dependencies::add_task_dependency_impl(&pool, &a.id, &b.id).await.unwrap();
+        assert!(update_task_impl(&pool, a.id.clone(), done("новое имя")).await.is_err(), "заблокированная закрылась");
+        let title: String = sqlx::query_scalar("SELECT title FROM tasks WHERE id = ?")
+            .bind(&a.id).fetch_one(&pool).await.unwrap();
+        assert_eq!(title, "а", "отказ оставил половину правки");
+
+        let b = update_task_impl(&pool, b.id, done("бб")).await.unwrap();
+        assert!(b.hidden && b.completed_at.is_some());
+        assert_eq!(b.title, "бб");
+    }
+
+    #[tokio::test]
+    async fn finishing_or_deleting_a_task_stops_its_timer() {
+        use crate::commands::tracking::{get_active_session_impl, start_task_tracking_impl};
+        let pool = test_pool().await;
+        let a = create_task_impl(&pool, new_task("а")).await.unwrap();
+        let b = create_task_impl(&pool, new_task("б")).await.unwrap();
+
+        start_task_tracking_impl(&pool, &a.id).await.unwrap();
+        delete_task_impl(&pool, b.id.clone()).await.unwrap();
+        assert!(get_active_session_impl(&pool).await.unwrap().is_some(), "остановлен чужой таймер");
+        complete_task_impl(&pool, a.id).await.unwrap();
+        assert!(get_active_session_impl(&pool).await.unwrap().is_none(), "таймер идёт у выполненной");
+
+        restore_task_impl(&pool, b.id.clone()).await.unwrap();
+        start_task_tracking_impl(&pool, &b.id).await.unwrap();
+        delete_task_impl(&pool, b.id).await.unwrap();
+        let open: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM task_sessions WHERE ended_at IS NULL")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(open, 0, "таймер идёт у удалённой");
+    }
+
+    #[tokio::test]
+    async fn a_snippet_comes_from_the_description() {
+        let pool = test_pool().await;
+        let mut ct = new_task("магазин");
+        ct.description = Some("купить молоко и хлеб".into());
+        ct.tags = vec!["дом".into()];
+        create_task_impl(&pool, ct).await.unwrap();
+        let found = search_tasks_snippet_impl(&pool, "молоко".into()).await.unwrap();
+        assert_eq!(found[0].snippet, "купить <mark>молоко</mark> и хлеб");
+    }
+
     #[tokio::test]
     async fn complete_non_recurring_marks_subtasks_done() {
         use crate::commands::subtasks::{add_subtask_impl, get_subtasks_impl, toggle_subtask_impl};
@@ -741,16 +841,14 @@ mod tests {
         sqlx::query("UPDATE tasks SET notified_24h = 1, notified_1h = 1 WHERE id = ?")
             .bind(&t.id).execute(&pool).await.unwrap();
 
-        let before = Utc::now();
         let done = complete_task_impl(&pool, t.id.clone()).await.unwrap();
 
-        // Not closed but moved by +2 days
+        // Not closed but moved by +2 days from the deadline it had
         assert_eq!(done.status, "Todo");
         assert!(!done.hidden);
         assert!(done.completed_at.is_none());
-        let dl = done.deadline.unwrap();
-        assert!(dl >= before + chrono::Duration::days(2));
-        assert!(dl <= Utc::now() + chrono::Duration::days(2));
+        let moved = done.deadline.unwrap() - t.deadline.unwrap();
+        assert!((moved - chrono::Duration::days(2)).num_seconds().abs() < 2, "{moved:?}");
 
         // The notification flags are reset, or nobody learns about the new deadline
         let row = sqlx::query_as::<_, (bool, bool)>(

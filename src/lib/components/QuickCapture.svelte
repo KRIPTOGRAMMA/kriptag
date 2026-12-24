@@ -327,33 +327,16 @@
       current.every((c, i) => c.title === subs[i].title && c.done === subs[i].done);
     if (same) return true;
     errorMsg = null;
-    // Follows the DB call by call, so after a failure halfway the retry sends only
-    // what is left instead of deleting or adding the same line twice.
-    const work = subs.map((s) => ({ ...s }));
     try {
-      while (work.length > current.length) {
-        await api.deleteSubtask(work[work.length - 1].id);
-        work.pop();
-      }
-      for (let i = 0; i < current.length; i++) {
-        const c = current[i];
-        if (!work[i]) work.push({ ...(await api.addSubtask(pinned.id, c.title)) });
-        if (work[i].title !== c.title) {
-          await api.renameSubtask(work[i].id, c.title);
-          work[i].title = c.title;
-        }
-        if (work[i].done !== c.done) {
-          await api.toggleSubtask(work[i].id);
-          work[i].done = c.done;
-        }
-      }
+      const saved = await api.saveSubtasks(pinned.id, current);
+      // The ticks as written, not as returned: finishing a repeat clears them, and the
+      // next flush would take that for the user's own edit and tick everything again.
+      subs = saved.map((s, i) => ({ ...s, done: current[i]?.done ?? s.done }));
       await emit("task-updated");
       return true;
     } catch (e) {
       errorMsg = typeof e === "string" ? e : (e as Error)?.message ?? t("Не удалось сохранить подзадачи");
       return false;
-    } finally {
-      subs = work;
     }
   }
 

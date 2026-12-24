@@ -49,6 +49,8 @@ thiserror = "2.0.18"
 keyring = "4.1.2"
 tauri-plugin-single-instance = "2.4.3"
 base64 = "0.22"
+# Migration checksums in an imported backup (SHA-384, the same crate sqlx uses).
+sha2 = "0.10"
 # Pinned below 0.18 on purpose. cpal 0.18 wants windows-core 0.62 while tao (via
 # tauri) is on 0.61, and two copies of that crate in one graph make its Interface
 # trait two unrelated types — cpal itself then fails to compile on Windows with a

@@ -78,6 +78,12 @@ pub struct AppSettings {
     pub openai_in_keyring: bool,     // runtime-only: the key lives in the keyring
     #[serde(default)]
     pub anthropic_in_keyring: bool,  // runtime-only: the key lives in the keyring
+    // The keyring did not answer when these settings were read. The page sends the flag
+    // back, so that saving does not take the empty field for a deleted key.
+    #[serde(default)]
+    pub openai_key_unread: bool,
+    #[serde(default)]
+    pub anthropic_key_unread: bool,
     #[serde(default)]
     pub custom_theme_presets: String, // JSON [{name, colors:{color_*}}] — user-saved colour sets
     #[serde(default)]
@@ -185,6 +191,8 @@ impl Default for AppSettings {
             ai_fallback: false,
             openai_in_keyring: false,
             anthropic_in_keyring: false,
+            openai_key_unread: false,
+            anthropic_key_unread: false,
             custom_theme_presets: String::new(),
             app_category_rules: String::new(),
             app_limits: String::new(),
@@ -221,8 +229,21 @@ fn keyring_set(name: &str, value: &str) -> Result<(), keyring::Error> {
     }
 }
 
-fn keyring_get(name: &str) -> Option<String> {
-    keyring::Entry::new("kriptag", name).ok()?.get_password().ok()
+// None: there is no such key. Err: the keyring did not answer (locked, no daemon), and
+// whether the key exists is unknown.
+fn keyring_get(name: &str) -> Result<Option<String>, keyring::Error> {
+    match keyring::Entry::new("kriptag", name)?.get_password() {
+        Ok(key) => Ok(Some(key)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+// Whether saving may write this key. An empty field normally means "delete the key", but
+// not when the form was filled while the keyring was silent: then it is empty because
+// nobody could read it.
+fn may_write_key(value: &str, unread: bool) -> bool {
+    !(value.is_empty() && unread)
 }
 
 pub(crate) async fn get_setting(pool: &SqlitePool, key: &str) -> Option<String> {
@@ -333,6 +354,10 @@ pub async fn load_settings_raw(pool: &SqlitePool) -> AppResult<AppSettings> {
     // Keys: the keyring first, then the legacy value from the DB
     let openai_from_keyring = keyring_get("openai_key");
     let anthropic_from_keyring = keyring_get("anthropic_key");
+    s.openai_key_unread = openai_from_keyring.is_err();
+    s.anthropic_key_unread = anthropic_from_keyring.is_err();
+    let openai_from_keyring = openai_from_keyring.unwrap_or(None);
+    let anthropic_from_keyring = anthropic_from_keyring.unwrap_or(None);
     s.openai_in_keyring = openai_from_keyring.is_some();
     s.anthropic_in_keyring = anthropic_from_keyring.is_some();
     s.openai_key = openai_from_keyring
@@ -351,9 +376,7 @@ pub async fn get_settings(pool: State<'_, SqlitePool>) -> AppResult<AppSettings>
 
 #[tauri::command]
 pub async fn save_settings(
-    app: tauri::AppHandle,
     pool: State<'_, SqlitePool>,
-    mode_state: State<'_, Arc<Mutex<WorkMode>>>,
     settings: AppSettings,
 ) -> AppResult<()> {
     set_setting(pool.inner(), "ai_provider", &settings.ai_provider).await?;
@@ -362,7 +385,9 @@ pub async fn save_settings(
     // Minimums: values that would break tracking cannot be set
     set_setting(pool.inner(), "idle_threshold_secs", &settings.idle_threshold_secs.max(60).to_string()).await?;
     set_setting(pool.inner(), "log_interval_secs", &settings.log_interval_secs.clamp(10, 600).to_string()).await?;
-    set_setting(pool.inner(), "work_mode", settings.work_mode.as_str()).await?;
+    // work_mode and quiet_until are not written here. The tray changes them too, and
+    // this copy was read when the page opened: writing it back would switch the mode
+    // back and lift a pause the user has just set. See set_work_mode.
     set_setting(pool.inner(), "onboarding_complete", if settings.onboarding_complete { "true" } else { "false" }).await?;
     set_setting(pool.inner(), "deadline_warn_hours", &settings.deadline_warn_hours.max(1).to_string()).await?;
     set_setting(pool.inner(), "deadline_warn_minutes", &settings.deadline_warn_minutes.clamp(1, 1440).to_string()).await?;
@@ -383,15 +408,6 @@ pub async fn save_settings(
     set_setting(pool.inner(), "color_text_secondary", &settings.color_text_secondary).await?;
     set_setting(pool.inner(), "color_text", &settings.color_text).await?;
     set_setting(pool.inner(), "color_border", &settings.color_border).await?;
-    // Notification pause: empty means off; otherwise only valid RFC3339
-    let quiet = if settings.quiet_until.is_empty()
-        || chrono::DateTime::parse_from_rfc3339(&settings.quiet_until).is_ok()
-    {
-        settings.quiet_until.as_str()
-    } else {
-        ""
-    };
-    set_setting(pool.inner(), "quiet_until", quiet).await?;
     set_setting(pool.inner(), "context_notifications", if settings.context_notifications { "true" } else { "false" }).await?;
     set_setting(pool.inner(), "offtrack_notifications", if settings.offtrack_notifications { "true" } else { "false" }).await?;
     set_setting(pool.inner(), "ai_fallback", if settings.ai_fallback { "true" } else { "false" }).await?;
@@ -437,7 +453,13 @@ pub async fn save_settings(
     // 0 means off; otherwise at least 1 month (a fractional value must not silently become 0)
     set_setting(pool.inner(), "history_cleanup_months", &(if settings.history_cleanup_months == 0 { 0 } else { settings.history_cleanup_months.max(1) }).to_string()).await?;
 
-    for (name, value) in [("openai_key", &settings.openai_key), ("anthropic_key", &settings.anthropic_key)] {
+    for (name, value, unread) in [
+        ("openai_key", &settings.openai_key, settings.openai_key_unread),
+        ("anthropic_key", &settings.anthropic_key, settings.anthropic_key_unread),
+    ] {
+        if !may_write_key(value, unread) {
+            continue;
+        }
         match keyring_set(name, value) {
             Ok(()) => {
                 // The key is in the keyring — clean up any legacy copy in the DB
@@ -450,8 +472,19 @@ pub async fn save_settings(
         }
     }
 
-    *mode_state.lock().unwrap() = settings.work_mode.clone();
-    crate::update_mode_checks(&app, &settings.work_mode);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_work_mode(
+    app: tauri::AppHandle,
+    pool: State<'_, SqlitePool>,
+    mode_state: State<'_, Arc<Mutex<WorkMode>>>,
+    mode: WorkMode,
+) -> AppResult<()> {
+    persist_work_mode(pool.inner(), &mode).await?;
+    *mode_state.lock().unwrap() = mode.clone();
+    crate::update_mode_checks(&app, &mode);
     Ok(())
 }
 
@@ -464,6 +497,13 @@ mod tests {
     for mode in [WorkMode::Light, WorkMode::Study, WorkMode::Focus] {
       assert_eq!(WorkMode::from_str(mode.as_str()), mode);
     }
+  }
+
+  #[test]
+  fn an_unread_key_is_not_taken_for_a_deleted_one() {
+    assert!(!may_write_key("", true), "ключ стёрся бы из-за запертого хранилища");
+    assert!(may_write_key("", false), "очищенное поле обязано удалять ключ");
+    assert!(may_write_key("sk-1", true), "новый ключ обязан сохраняться");
   }
 
   #[test]

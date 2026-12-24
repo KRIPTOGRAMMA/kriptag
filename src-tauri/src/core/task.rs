@@ -119,7 +119,7 @@ pub struct CreateTask {
   pub project_id: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 pub struct UpdateTask {
     pub title: Option<String>,
     pub description: Option<String>,
@@ -229,22 +229,52 @@ impl Recurrence {
     // The next due date for a recurring task, a single place covering every
     // variant (including Weekdays, for which to_duration does not apply).
     // None means not recurring (the same condition as to_duration == None).
-    pub fn next_occurrence(&self, from: chrono::DateTime<chrono::Utc>) -> Option<chrono::DateTime<chrono::Utc>> {
+    pub fn next_occurrence(&self, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        self.next_occurrence_in(&chrono::Local, from)
+    }
+
+    // Weekdays are the user's: for them Monday 02:00 may still be Sunday in UTC.
+    fn next_occurrence_in<Tz: chrono::TimeZone>(&self, tz: &Tz, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
         if let Recurrence::Weekdays(mask) = self {
             if *mask == 0 { return None; }
+            let local = from.with_timezone(tz).naive_local();
             // Find the nearest future weekday in the mask, from +1 day (never
             // "today again", or completing a task on its own weekday would not move
             // the deadline forward) to +7 days (the mask is non-empty, so one exists).
             for delta in 1..=7 {
-                let candidate = from + chrono::Duration::days(delta);
+                let candidate = local + chrono::Duration::days(delta);
                 let weekday_bit = 1u8 << candidate.weekday().num_days_from_monday();
                 if mask & weekday_bit != 0 {
-                    return Some(candidate);
+                    // The clock shows the same time; an hour skipped by a DST change
+                    // has no such time, and then plain days are close enough.
+                    let same_time = tz.from_local_datetime(&candidate).earliest();
+                    return Some(same_time.map_or(from + chrono::Duration::days(delta), |d| d.with_timezone(&Utc)));
                 }
             }
             return None; // unreachable while mask != 0, but we avoid panicking just in case
         }
         self.to_duration().map(|d| from + d)
+    }
+
+    // The deadline after this run. Counted from the previous deadline, so that a task
+    // due at 09:00 stays due at 09:00 no matter when it was ticked, and past missed
+    // runs, so that it does not come back already overdue.
+    pub fn next_due(&self, deadline: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let Some(deadline) = deadline else { return self.next_occurrence(now) };
+        if let Some(step) = self.to_duration() {
+            let step_ms = step.num_milliseconds();
+            if step_ms <= 0 {
+                return self.next_occurrence(now);
+            }
+            // Computed rather than looped: "every minute" may be a year behind.
+            let missed = (now - deadline).num_milliseconds().max(0) / step_ms;
+            return Some(deadline + chrono::Duration::milliseconds(step_ms * (missed + 1)));
+        }
+        let mut next = self.next_occurrence(deadline)?;
+        while next <= now {
+            next = self.next_occurrence(next)?;
+        }
+        Some(next)
     }
 }
 
@@ -427,6 +457,37 @@ mod tests {
             Recurrence::Weekdays(mask_weekend).next_occurrence(friday),
             Some(friday + chrono::Duration::days(1))
         );
+    }
+
+    #[test]
+    fn weekdays_are_local_not_utc() {
+        use chrono::TimeZone;
+        // Monday 02:00 at UTC+5 is Sunday 21:00 UTC.
+        let tz = chrono::FixedOffset::east_opt(5 * 3600).unwrap();
+        let at = |d: u32| tz.with_ymd_and_hms(2026, 7, d, 2, 0, 0).unwrap().with_timezone(&Utc);
+        let tuesday = Recurrence::Weekdays(1 << 1);
+        assert_eq!(tuesday.next_occurrence_in(&tz, at(20)), Some(at(21)));
+    }
+
+    #[test]
+    fn next_due_keeps_the_time_of_the_deadline() {
+        let deadline = utc_ymd(2026, 7, 20); // 12:00
+        let hours = chrono::Duration::hours;
+        let days = chrono::Duration::days;
+        let daily = Recurrence::Daily;
+        // Ticked late the same day, ahead of time, and three days behind.
+        assert_eq!(daily.next_due(Some(deadline), deadline + hours(9)), Some(deadline + days(1)));
+        assert_eq!(daily.next_due(Some(deadline), deadline - hours(5)), Some(deadline + days(1)));
+        assert_eq!(daily.next_due(Some(deadline), deadline + hours(75)), Some(deadline + days(4)));
+        // Nothing to keep: counted from the moment of completion, as before.
+        assert_eq!(daily.next_due(None, deadline), Some(deadline + days(1)));
+        assert_eq!(Recurrence::None.next_due(Some(deadline), deadline), None);
+        // Mondays, two weeks behind.
+        let monday = Recurrence::Weekdays(1);
+        assert_eq!(monday.next_due(Some(deadline), deadline + days(15)), Some(deadline + days(21)));
+        // A zero step must neither hang nor divide by zero.
+        let zero = Recurrence::Custom(0, RecurrenceUnit::Days);
+        assert_eq!(zero.next_due(Some(deadline), deadline), Some(deadline));
     }
 
     #[test]

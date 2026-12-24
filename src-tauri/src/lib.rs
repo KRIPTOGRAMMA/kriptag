@@ -469,6 +469,8 @@ fn update_mode_checks(app: &tauri::AppHandle, mode: &commands::settings::WorkMod
             let _ = item.set_text(label);
         }
     }
+    // Settings may be open and showing the previous mode.
+    let _ = app.emit("work-mode", mode.as_str());
 }
 
 // The checkmark on the active notification-pause item. active_id is a menu item
@@ -741,6 +743,7 @@ pub fn run() {
                         commands::note_links::ai_suggest_links,
                         commands::settings::get_settings,
                         commands::settings::save_settings,
+                        commands::settings::set_work_mode,
                         notifier::sound::preview_notify_sound,
                         commands::backup::export,
                         commands::backup::import,
@@ -757,6 +760,7 @@ pub fn run() {
                         commands::subtasks::get_subtasks,
                         commands::subtasks::add_subtask,
                         commands::subtasks::toggle_subtask,
+                        commands::subtasks::save_subtasks,
                         commands::subtasks::delete_subtask,
                         commands::subtasks::rename_subtask,
                         commands::dependencies::get_task_blockers,

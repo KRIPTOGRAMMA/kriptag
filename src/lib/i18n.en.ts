@@ -930,4 +930,8 @@ export const EN: Record<string, string> = {
   "Период цели": "Goal period",
   "Проектов пока нет": "No projects yet",
   "В список попадёт задача, которая подходит под все условия": "A task gets into the list when it meets every condition",
+  "Не удалось прочитать: {files}.": "Could not read: {files}.",
+  "Копия сделана в более новой версии Kriptag. Сначала обновите приложение.": "The backup was made in a newer version of Kriptag. Update the app first.",
+  "По этой ссылке не модель. Нужна прямая ссылка на файл; прежняя модель не тронута.": "This link is not a model. Use a direct link to the file; the previous model is untouched.",
+  "Ответ ИИ не поместился целиком. Выделите фрагмент короче.": "The AI answer did not fit. Select a shorter fragment.",
 };

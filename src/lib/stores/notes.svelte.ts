@@ -39,6 +39,11 @@ export const noteStore = {
   requestCreate() { createRequested = true; },
   clearCreate() { createRequested = false; },
 
+  // Like taskStore.guarded: a failure goes to the banner.
+  async guarded(op: () => Promise<void>): Promise<void> {
+    await guard(op, undefined);
+  },
+
   async load() {
     notes = await guard(() => api.getNotes(), notes);
   },

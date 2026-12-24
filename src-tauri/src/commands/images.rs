@@ -9,6 +9,10 @@ fn normalize_ext(ext: &str) -> Option<&'static str> {
     ALLOWED_EXT.iter().find(|e| e.eq_ignore_ascii_case(ext)).copied()
 }
 
+pub(crate) fn is_allowed_ext(ext: &str) -> bool {
+    normalize_ext(ext).is_some()
+}
+
 // Decodes base64 (with an optional data: prefix, "data:image/png;base64,...") and
 // writes the file to images_dir/<uuid>.<ext>. Returns only the relative filename:
 // the frontend does not need an absolute path, it resolves one via

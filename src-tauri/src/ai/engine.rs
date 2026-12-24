@@ -8,6 +8,7 @@ struct ChatResponse {
 #[derive(Deserialize)]
 struct Choice {
     message: Message,
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -54,11 +55,11 @@ pub async fn ask(port: u16, system: &str, user: &str) -> Result<String, String> 
         .await
         .map_err(|e| e.to_string())?;
 
-    resp.choices
-        .into_iter()
-        .next()
-        .map(|c| strip_stop_tokens(&c.message.content))
-        .ok_or_else(|| "empty response from model".into())
+    let choice = resp.choices.into_iter().next().ok_or("empty response from model")?;
+    if choice.finish_reason.as_deref() == Some("length") {
+        return Err(super::cloud::TRUNCATED.into());
+    }
+    Ok(strip_stop_tokens(&choice.message.content))
 }
 
 #[cfg(test)]

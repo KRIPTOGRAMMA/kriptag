@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { onMount, onDestroy, untrack } from "svelte";
   import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { noteStore } from "../lib/stores/notes.svelte";
   import { taskStore } from "../lib/stores/tasks.svelte";
@@ -232,23 +232,38 @@
     return noteStore.notes.find(n => n.title.trim().toLowerCase() === key) ?? null;
   }
 
-  // Writes the title and content and, if the title actually changed, updates the
-  // [[links]] in the other notes. oldTitle comes from a stale snapshot
-  // (selected.title before this save), not from editTitle, which already holds the
-  // new value.
-  async function persistNote(id: string, oldTitle: string, newTitle: string, content: string) {
-    await noteStore.update(id, { title: newTitle, content });
-    const trimmed = newTitle.trim();
-    if (trimmed && trimmed.toLowerCase() !== oldTitle.trim().toLowerCase()) {
-      const count = await api.renameNoteLinks(oldTitle, trimmed);
-      if (count > 0) {
-        await noteStore.load();
-        if (renameToastTimeout) clearTimeout(renameToastTimeout);
-        renameToast = t("Обновлено ссылок: {n}", { n: count });
-        renameToastTimeout = setTimeout(() => { renameToast = null; }, 4000);
-      }
+  async function persistNote(id: string, title: string, content: string) {
+    await noteStore.update(id, { title, content });
+  }
+
+  // The title that links in the other notes point to. They follow only when the title
+  // is finished (the field is left, another note or section is opened): autosave would
+  // rename them to every half-typed word, and a half-typed title may be another note's.
+  let linkedTitle = "";
+  let titleRun: Promise<void> = Promise.resolve();
+
+  // One at a time: leaving the field by clicking another note asks for it twice.
+  function finishTitle(): Promise<void> {
+    titleRun = titleRun.then(() => noteStore.guarded(renameLinks));
+    return titleRun;
+  }
+
+  async function renameLinks() {
+    const newTitle = editTitle.trim();
+    await flushPendingSave();
+    if (!selectedId || !newTitle || newTitle.toLowerCase() === linkedTitle.trim().toLowerCase()) return;
+    const oldTitle = linkedTitle;
+    linkedTitle = newTitle;
+    if (!oldTitle.trim()) return;
+    const count = await api.renameNoteLinks(oldTitle, newTitle);
+    if (count > 0) {
+      await noteStore.load();
+      if (renameToastTimeout) clearTimeout(renameToastTimeout);
+      renameToast = t("Обновлено ссылок: {n}", { n: count });
+      renameToastTimeout = setTimeout(() => { renameToast = null; }, 4000);
     }
   }
+  onDestroy(() => { void finishTitle(); });
 
   // A deferred save must not be lost when switching notes: we clear the timer and
   // write immediately, while selectedId and editContent still point at the old one.
@@ -257,8 +272,7 @@
     clearTimeout(saveTimeout);
     saveTimeout = null;
     if (selectedId) {
-      const before = selected?.title ?? editTitle;
-      await persistNote(selectedId, before, editTitle, editContent);
+      await persistNote(selectedId, editTitle, editContent);
     }
     saving = false;
   }
@@ -268,9 +282,13 @@
   // instead of leaving the previous note to be reopened next time.
   async function selectNote(note: Note) {
     saveUiState({ noteId: note.id });
-    await flushPendingSave();
+    await finishTitle();
+    // The row was drawn before that: its text may still hold the old links, and
+    // autosave would write them back.
+    note = noteStore.notes.find((n) => n.id === note.id) ?? note;
     suppressNextContentSave = true;
     selectedId = note.id;
+    linkedTitle = note.title;
     editTitle = note.title;
     editContent = note.content;
     editTags = [...note.tags];
@@ -361,9 +379,8 @@
     if (saveTimeout) clearTimeout(saveTimeout);
     saving = true;
     const id = selectedId;
-    const before = selected?.title ?? editTitle;
     saveTimeout = setTimeout(async () => {
-      await persistNote(id, before, editTitle, editContent);
+      await persistNote(id, editTitle, editContent);
       saving = false;
     }, 800);
   }
@@ -1170,7 +1187,7 @@ ${bodyHtml}
         </button>
       </div>
 
-      <input class="title-input" bind:value={editTitle} oninput={scheduleSave} placeholder={t("Название")} aria-label={t("Название")} />
+      <input class="title-input" bind:value={editTitle} oninput={scheduleSave} onchange={() => void finishTitle()} placeholder={t("Название")} aria-label={t("Название")} />
 
       {#if !zenMode}
         <div class="editor-side">

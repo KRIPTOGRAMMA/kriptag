@@ -220,6 +220,9 @@ export interface AppSettings {
   ai_fallback: boolean;
   openai_in_keyring: boolean;
   anthropic_in_keyring: boolean;
+  // The keyring did not answer, so an empty key field does not mean "no key".
+  openai_key_unread?: boolean;
+  anthropic_key_unread?: boolean;
   custom_theme_presets: string; // JSON [{name, colors:{color_*}}] — user-saved colour sets
   app_category_rules: string; // JSON [{pattern, category}]
   app_limits: string;         // JSON [{category, daily_mins}] — 0 or absence means no limit

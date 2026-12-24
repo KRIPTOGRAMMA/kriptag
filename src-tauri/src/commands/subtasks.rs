@@ -70,6 +70,93 @@ pub async fn add_subtask_impl(pool: &SqlitePool, task_id: &str, title: &str) -> 
     Ok(Subtask { id, task_id: task_id.to_string(), title: title.to_string(), done: false, position: next_pos })
 }
 
+/// One line of a checklist as the user sees it.
+#[derive(Debug, serde::Deserialize)]
+pub struct ChecklistLine {
+    pub title: String,
+    pub done: bool,
+}
+
+/// Replaces a task's checklist with the given lines, all at once.
+///
+/// Line i edits subtask i, extra lines are added, extra subtasks removed. Saving line
+/// by line used to close the task halfway: the first ticked line was "the last one"
+/// while the rest had not been added yet.
+///
+/// `complete`: whether ticking the last item may complete the task. The edit window
+/// says no when it is about to complete the task itself.
+#[tauri::command]
+pub async fn save_subtasks(
+    pool: State<'_, SqlitePool>,
+    task_id: String,
+    items: Vec<ChecklistLine>,
+    complete: bool,
+) -> AppResult<Vec<Subtask>> {
+    save_subtasks_impl(pool.inner(), &task_id, &items, complete).await
+}
+
+pub async fn save_subtasks_impl(
+    pool: &SqlitePool,
+    task_id: &str,
+    items: &[ChecklistLine],
+    complete: bool,
+) -> AppResult<Vec<Subtask>> {
+    if items.iter().any(|i| i.title.trim().is_empty()) {
+        return Err(AppError::Other("Пустая подзадача".into()));
+    }
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let old = sqlx::query_as::<_, Subtask>(
+        "SELECT id, task_id, title, done, position FROM subtasks
+         WHERE task_id = ? ORDER BY position, created_at"
+    )
+    .bind(task_id)
+    .fetch_all(&mut *tx)
+    .await?;
+
+    for extra in old.iter().skip(items.len()) {
+        sqlx::query("DELETE FROM subtasks WHERE id = ?").bind(&extra.id).execute(&mut *tx).await?;
+    }
+
+    let mut ticked = false;
+    let mut next_pos = old.last().map_or(0, |s| s.position + 1);
+    for (i, item) in items.iter().enumerate() {
+        ticked |= item.done && !old.get(i).is_some_and(|s| s.done);
+        match old.get(i) {
+            Some(s) => {
+                sqlx::query("UPDATE subtasks SET title = ?, done = ? WHERE id = ?")
+                    .bind(item.title.trim())
+                    .bind(item.done)
+                    .bind(&s.id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            None => {
+                sqlx::query(
+                    "INSERT INTO subtasks (id, task_id, title, done, position, created_at)
+                     VALUES (?, ?, ?, ?, ?, ?)"
+                )
+                .bind(Uuid::new_v4().to_string())
+                .bind(task_id)
+                .bind(item.title.trim())
+                .bind(item.done)
+                .bind(next_pos)
+                .bind(Utc::now().to_rfc3339())
+                .execute(&mut *tx)
+                .await?;
+                next_pos += 1;
+            }
+        }
+    }
+    tx.commit().await?;
+
+    // Only when something was ticked: removing the last open line leaves an all-ticked
+    // list too, but removing work is not finishing it.
+    if ticked && complete {
+        complete_if_all_subtasks_done(pool, task_id).await?;
+    }
+    get_subtasks_impl(pool, task_id).await
+}
+
 #[tauri::command]
 pub async fn toggle_subtask(pool: State<'_, SqlitePool>, id: String) -> AppResult<()> {
     toggle_subtask_impl(pool.inner(), &id).await
@@ -316,6 +403,35 @@ mod tests {
             .fetch_one(pool)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn saving_a_checklist_completes_only_a_finished_one() {
+        let lines = |s: &[(&str, bool)]| -> Vec<ChecklistLine> {
+            s.iter().map(|(t, done)| ChecklistLine { title: t.to_string(), done: *done }).collect()
+        };
+        let pool = test_pool().await;
+        let id = task_with(&pool, None).await;
+
+        // The first line is ticked, the second is not: line by line this closed the task.
+        let saved = save_subtasks_impl(&pool, &id, &lines(&[("раз", true), ("два", false)]), true).await.unwrap();
+        assert!(!task_row(&pool, &id).await.1, "закрыта на середине чек-листа");
+
+        // Renaming keeps the identity of the lines, an extra one goes to the end.
+        let again = save_subtasks_impl(&pool, &id, &lines(&[("раз!", true), ("два", false), ("три", false)]), true)
+            .await.unwrap();
+        assert_eq!(again.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["раз!", "два", "три"]);
+        assert_eq!((&again[0].id, &again[1].id), (&saved[0].id, &saved[1].id));
+
+        // Removing the unfinished ones is not finishing them.
+        save_subtasks_impl(&pool, &id, &lines(&[("раз!", true)]), true).await.unwrap();
+        assert!(!task_row(&pool, &id).await.1, "удаление строк закрыло задачу");
+
+        assert!(save_subtasks_impl(&pool, &id, &lines(&[(" ", false)]), true).await.is_err());
+        save_subtasks_impl(&pool, &id, &lines(&[("раз", true), ("два", true)]), false).await.unwrap();
+        assert!(!task_row(&pool, &id).await.1, "закрыта вопреки complete = false");
+        save_subtasks_impl(&pool, &id, &lines(&[("раз", true), ("два", true), ("три", true)]), true).await.unwrap();
+        assert!(task_row(&pool, &id).await.1, "всё отмечено, а задача открыта");
     }
 
     // The rule the user asked for: ticking the LAST subtask finishes the task.

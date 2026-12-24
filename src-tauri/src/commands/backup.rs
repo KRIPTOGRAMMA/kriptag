@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use zip::ZipWriter;
 use zip::ZipArchive;
@@ -50,23 +50,69 @@ pub async fn export_impl(pool: &sqlx::SqlitePool, data_dir: &Path, path: &str) -
         .execute(pool)
         .await?;
 
+    // Written under a temporary name and renamed once complete. A half-written zip
+    // under the final name looks like a backup, and rotation would count it as one:
+    // a few failures on a full disk could push out every good copy.
+    let part_path = PathBuf::from(format!("{path}.part"));
     let result: AppResult<()> = (|| {
-        let zip_file = File::create(path)?;
-        let mut zip = ZipWriter::new(zip_file);
-        let options = SimpleFileOptions::default();
+        let mut zip = ZipWriter::new(File::create(&part_path)?);
 
-        zip.start_file("data.db", options)?;
-        let mut db_file = File::open(&snapshot_path)?;
-        let mut buf = Vec::new();
-        db_file.read_to_end(&mut buf)?;
-        zip.write_all(&buf)?;
+        zip.start_file("data.db", SimpleFileOptions::default())?;
+        std::io::copy(&mut File::open(&snapshot_path)?, &mut zip)?;
 
-        zip.finish()?;
+        // Pictures pasted into notes live beside the DB, not in it. They are already
+        // compressed, so they are stored as they are.
+        let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let images = data_dir.join("images");
+        if images.is_dir() {
+            for entry in fs::read_dir(&images)? {
+                let entry = entry?;
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if entry.file_type()?.is_file() && is_image_name(&name) {
+                    zip.start_file(format!("images/{name}"), stored)?;
+                    std::io::copy(&mut File::open(entry.path())?, &mut zip)?;
+                }
+            }
+        }
+
+        zip.finish()?.sync_all()?;
+        fs::rename(&part_path, path)?;
         Ok(())
     })();
 
     let _ = std::fs::remove_file(&snapshot_path);
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part_path);
+    }
     result
+}
+
+// A bare file name of a type save_note_image writes. Anything with a separator is
+// refused: on import the name comes from an archive and decides where a file lands.
+fn is_image_name(name: &str) -> bool {
+    !name.contains(['/', '\\', ':'])
+        && Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(crate::commands::images::is_allowed_ext)
+}
+
+// Pictures only ever get added: their names are unique ids, so one that is already
+// here is the same picture.
+fn restore_images(archive: &mut ZipArchive<File>, data_dir: &Path) -> AppResult<()> {
+    let images = data_dir.join("images");
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let Some(name) = entry.name().strip_prefix("images/").map(str::to_string) else { continue };
+        if !is_image_name(&name) || images.join(&name).exists() {
+            continue;
+        }
+        fs::create_dir_all(&images)?;
+        let part = images.join(format!("{name}.part"));
+        std::io::copy(&mut entry, &mut File::create(&part)?)?;
+        fs::rename(&part, images.join(&name))?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -89,9 +135,8 @@ pub async fn import_impl(data_dir: &Path, path: &str) -> AppResult<()> {
     let zip_file = File::open(path)?;
     let mut archive = ZipArchive::new(zip_file)?;
 
-    let mut entry = archive.by_name("data.db")?;
     let mut buf = Vec::new();
-    entry.read_to_end(&mut buf)?;
+    archive.by_name("data.db")?.read_to_end(&mut buf)?;
 
     std::fs::write(&staging_path, &buf)?;
 
@@ -104,11 +149,16 @@ pub async fn import_impl(data_dir: &Path, path: &str) -> AppResult<()> {
     // straight to staging, apply_pending_import renamed it over the live database
     // on the next launch, and init_db then failed with .expect(): real data gone,
     // no window, no message.
-    if let Err(e) = validate_import_db(&staging_path).await {
-        let _ = std::fs::remove_file(&staging_path);
-        return Err(e);
+    let prepared = async {
+        validate_import_db(&staging_path).await?;
+        adopt_line_endings(&staging_path).await?;
+        restore_images(&mut archive, data_dir)
     }
-    Ok(())
+    .await;
+    if prepared.is_err() {
+        let _ = std::fs::remove_file(&staging_path);
+    }
+    prepared
 }
 
 // What an archive holds, shown before the import is committed to (v0.9.92).
@@ -253,10 +303,63 @@ async fn validate_import_db(staging: &Path) -> AppResult<()> {
                 ));
             }
         }
+
+        // sqlx refuses to open a database with a migration it does not know, and by
+        // then the live file has already been replaced: the app would not start again.
+        for (version, checksum) in applied_migrations(&pool).await {
+            let known = MIGRATOR.iter().find(|m| m.version == version);
+            if !known.is_some_and(|m| same_migration(m, &checksum)) {
+                return Err(AppError::Other(
+                    "Копия сделана в более новой версии Kriptag. Сначала обновите приложение.".into(),
+                ));
+            }
+        }
         Ok(())
     })
     .await;
 
+    pool.close().await;
+    result
+}
+
+static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./src/db/migrations");
+
+async fn applied_migrations(pool: &sqlx::SqlitePool) -> Vec<(i64, Vec<u8>)> {
+    // No such table means no migrations ran there; the app will run them itself.
+    sqlx::query_as("SELECT version, checksum FROM _sqlx_migrations")
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+}
+
+// The checksum covers the raw bytes of the .sql file, and a Windows checkout may turn
+// LF into CRLF. The same migration then carries two checksums, one per platform.
+fn same_migration(m: &sqlx::migrate::Migration, checksum: &[u8]) -> bool {
+    use sha2::{Digest, Sha384};
+    let lf = m.sql.replace("\r\n", "\n");
+    checksum == m.checksum.as_ref()
+        || checksum == Sha384::digest(lf.as_bytes()).as_slice()
+        || checksum == Sha384::digest(lf.replace('\n', "\r\n").as_bytes()).as_slice()
+}
+
+// Gives a copy from the other platform the checksums this build expects; otherwise
+// sqlx takes the difference in line endings for a modified migration.
+async fn adopt_line_endings(staging: &Path) -> AppResult<()> {
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite:{}", staging.display())).await?;
+    let result = async {
+        for (version, checksum) in applied_migrations(&pool).await {
+            let Some(m) = MIGRATOR.iter().find(|m| m.version == version) else { continue };
+            if checksum != m.checksum.as_ref() {
+                sqlx::query("UPDATE _sqlx_migrations SET checksum = ? WHERE version = ?")
+                    .bind(m.checksum.as_ref())
+                    .bind(version)
+                    .execute(&pool)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+    .await;
     pool.close().await;
     result
 }
@@ -398,17 +501,30 @@ pub fn apply_pending_import(data_dir: &std::path::Path) -> bool {
         // If the safety net itself fails, abort the whole import and leave both
         // files alone. A failed safety net must not end up worse than no safety
         // net: the staging file survives and the next launch tries again.
+        let aside = data_dir.join("data.db.pre-import");
+        let (wal, wal_aside) = (data_dir.join("data.db-wal"), data_dir.join("data.db.pre-import-wal"));
         if live.exists() {
-            let _ = std::fs::remove_file(data_dir.join("data.db.pre-import"));
-            if std::fs::rename(&live, data_dir.join("data.db.pre-import")).is_err() {
+            let _ = std::fs::remove_file(&aside);
+            let _ = std::fs::remove_file(&wal_aside);
+            if std::fs::rename(&live, &aside).is_err() {
+                return false;
+            }
+            // The latest commits may still be only in the WAL. It goes along under the
+            // name SQLite looks for next to the copy. Left here it would also be
+            // replayed over the imported DB and silently roll the import back.
+            if wal.exists() && std::fs::rename(&wal, &wal_aside).is_err() {
+                let _ = std::fs::rename(&aside, &live);
                 return false;
             }
         }
 
-        let _ = std::fs::rename(&staging, &live);
-        // Otherwise WAL leftovers from the old DB would be replayed over the
-        // imported one and silently roll the import back.
-        let _ = std::fs::remove_file(data_dir.join("data.db-wal"));
+        if std::fs::rename(&staging, &live).is_err() {
+            // Without this the app would come up with an empty database.
+            let _ = std::fs::rename(&aside, &live);
+            let _ = std::fs::rename(&wal_aside, &wal);
+            return false;
+        }
+        let _ = std::fs::remove_file(&wal);
         let _ = std::fs::remove_file(data_dir.join("data.db-shm"));
         return true;
     }
@@ -505,6 +621,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pictures_travel_with_the_copy() {
+        let dir = tmp_dir("images");
+        let pool = test_pool(&dir).await;
+        std::fs::create_dir_all(dir.join("images")).unwrap();
+        std::fs::write(dir.join("images/a.png"), b"png").unwrap();
+        std::fs::write(dir.join("images/notes.txt"), b"no").unwrap();
+        let zip_path = dir.join("snap.zip");
+        export_impl(&pool, &dir, zip_path.to_str().unwrap()).await.unwrap();
+
+        let other = tmp_dir("images-target");
+        import_impl(&other, zip_path.to_str().unwrap()).await.unwrap();
+        assert_eq!(std::fs::read(other.join("images/a.png")).unwrap(), b"png");
+        assert_eq!(std::fs::read_dir(other.join("images")).unwrap().count(), 1);
+
+        assert!(!is_image_name("../a.png") && !is_image_name("..\\a.png") && !is_image_name("C:a.png"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other);
+    }
+
+    #[tokio::test]
+    async fn a_failed_export_leaves_nothing_behind() {
+        let dir = tmp_dir("failed-export");
+        let pool = test_pool(&dir).await;
+        std::fs::create_dir_all(dir.join("images")).unwrap();
+        std::fs::write(dir.join("images/a.png"), b"png").unwrap();
+        // The target name is taken by a folder, so the very last step fails.
+        let target = dir.join("out/copy.zip");
+        std::fs::create_dir_all(target.join("x")).unwrap();
+        assert!(export_impl(&pool, &dir, target.to_str().unwrap()).await.is_err());
+        assert_eq!(std::fs::read_dir(dir.join("out")).unwrap().count(), 1, "остался недописанный архив");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_copy_from_a_newer_version_is_refused() {
+        let dir = tmp_dir("newer");
+        let pool = test_pool(&dir).await;
+        let zip_path = dir.join("snap.zip");
+        let zip = zip_path.to_str().unwrap();
+
+        // Control: the same migrations with the other platform's line endings are fine,
+        // and the staged DB gets the checksums this build expects.
+        for m in MIGRATOR.iter() {
+            use sha2::{Digest, Sha384};
+            let crlf = m.sql.replace("\r\n", "\n").replace('\n', "\r\n");
+            sqlx::query("UPDATE _sqlx_migrations SET checksum = ? WHERE version = ?")
+                .bind(Sha384::digest(crlf.as_bytes()).to_vec()).bind(m.version)
+                .execute(&pool).await.unwrap();
+        }
+        export_impl(&pool, &dir, zip).await.unwrap();
+        import_impl(&dir, zip).await.unwrap();
+        let staged = sqlx::SqlitePool::connect(&format!("sqlite:{}", dir.join("data.db.import").display())).await.unwrap();
+        MIGRATOR.run(&staged).await.expect("приложение не откроет импортированную базу");
+        staged.close().await;
+        std::fs::remove_file(dir.join("data.db.import")).unwrap();
+
+        sqlx::query("INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time)
+                     VALUES (9999, 'future', 1, x'00', 0)")
+            .execute(&pool).await.unwrap();
+        export_impl(&pool, &dir, zip).await.unwrap();
+        let err = import_impl(&dir, zip).await.unwrap_err().to_string();
+        assert!(err.contains("более новой версии"), "{err}");
+        assert!(!dir.join("data.db.import").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_replaced_database_keeps_its_wal() {
+        let dir = tmp_dir("wal");
+        for (name, bytes) in [("data.db", "old"), ("data.db-wal", "old-wal"), ("data.db.import", "new")] {
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+        assert!(apply_pending_import(&dir));
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(read("data.db"), "new");
+        assert_eq!(read("data.db.pre-import"), "old");
+        assert_eq!(read("data.db.pre-import-wal"), "old-wal", "последние правки прежней базы потеряны");
+        assert!(!dir.join("data.db-wal").exists(), "чужой WAL лёг бы на новую базу");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn import_rejects_non_zip() {
         let dir = tmp_dir("badzip");
         let bad = dir.join("not-a-zip.zip");
@@ -522,7 +720,7 @@ mod tests {
     fn zip_with_db_bytes(path: &Path, bytes: &[u8]) {
         let mut zip = ZipWriter::new(File::create(path).unwrap());
         zip.start_file("data.db", SimpleFileOptions::default()).unwrap();
-        zip.write_all(bytes).unwrap();
+        std::io::Write::write_all(&mut zip, bytes).unwrap();
         zip.finish().unwrap();
     }
 
